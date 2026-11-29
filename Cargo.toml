@@ -1,0 +1,39 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/rengine_core",
+    "crates/rengine_ecs",
+    "crates/rengine_app",
+    "crates/rengine_render",
+    "crates/rengine",
+    "crates/rengine_editor",
+    "examples/hello_window",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+
+[workspace.dependencies]
+rengine_core = { path = "crates/rengine_core" }
+rengine_ecs = { path = "crates/rengine_ecs" }
+rengine_app = { path = "crates/rengine_app" }
+rengine_render = { path = "crates/rengine_render" }
+rengine = { path = "crates/rengine" }
+# Pinned for the prototype: wgpu 0.20 + winit 0.29 is a stable, documented pairing.
+# Re-evaluate at milestone M1 against the then-current releases.
+wgpu = "0.20"
+winit = "0.29"
+pollster = "0.3"
+egui = "0.28.1"
+egui-winit = { version = "0.28.1", default-features = false }
+egui-wgpu = "0.28.1"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+lto = "thin"
+strip = true

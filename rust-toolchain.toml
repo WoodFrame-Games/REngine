@@ -1,0 +1,8 @@
+# The machine has no MSVC `link.exe`. Its installed Rust toolchain is the
+# MinGW-w64 (GNU) host variant, which pairs with C:\msys64\ucrt64\bin\gcc.exe.
+# Switch to 1.91.1-x86_64-pc-windows-msvc after installing VS Build Tools
+# with the "Desktop development with C++" workload.
+[toolchain]
+channel = "1.91.1-x86_64-pc-windows-gnu"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

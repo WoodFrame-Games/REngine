@@ -1,0 +1,16 @@
+[package]
+name = "rengine"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[features]
+default = []
+render = ["dep:rengine_render"]
+
+[dependencies]
+rengine_core.workspace = true
+rengine_ecs.workspace = true
+rengine_app.workspace = true
+rengine_render = { workspace = true, optional = true }
