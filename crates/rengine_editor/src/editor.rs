@@ -34,6 +34,8 @@ pub struct Editor {
     dragging: bool,
     last_frame: Instant,
     fps: f32,
+    fps_frames: u32,
+    fps_elapsed: f32,
 }
 
 impl Editor {
@@ -76,6 +78,8 @@ impl Editor {
             dragging: false,
             last_frame: Instant::now(),
             fps: 0.0,
+            fps_frames: 0,
+            fps_elapsed: 0.0,
         };
         editor.history.reset(editor.app.world());
         editor.log.push("REngine editor ready".to_string());
@@ -111,8 +115,12 @@ impl Editor {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
-        if elapsed > 0.0 {
-            self.fps = 1.0 / elapsed;
+        self.fps_elapsed += elapsed;
+        self.fps_frames += 1;
+        if self.fps_elapsed >= 0.5 {
+            self.fps = self.fps_frames as f32 / self.fps_elapsed;
+            self.fps_frames = 0;
+            self.fps_elapsed = 0.0;
         }
 
         if self.mode == Mode::Play {
@@ -288,32 +296,34 @@ impl Editor {
                     });
             });
 
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.horizontal(|ui| {
-                ui.heading("Game");
-                ui.label(format!("{:?}", self.mode));
+        egui::CentralPanel::default()
+            .frame(egui::Frame::none())
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.heading("Game");
+                    ui.label(format!("{:?}", self.mode));
+                });
+                let size = ui.available_size_before_wrap();
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let painter = ui.painter_at(rect);
+                painter.rect_stroke(
+                    rect,
+                    0.0,
+                    egui::Stroke::new(1.0, egui::Color32::from_gray(60)),
+                );
+                let caption = self
+                    .selected
+                    .and_then(|entity| self.app.world().get::<Name>(entity))
+                    .map(|name| name.0.clone())
+                    .unwrap_or_else(|| "3D viewport".to_string());
+                painter.text(
+                    rect.min + egui::vec2(12.0, 10.0),
+                    egui::Align2::LEFT_TOP,
+                    caption,
+                    egui::FontId::proportional(13.0),
+                    egui::Color32::LIGHT_GRAY,
+                );
             });
-            let size = ui.available_size_before_wrap();
-            let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-            let painter = ui.painter_at(rect);
-            painter.rect_stroke(
-                rect,
-                0.0,
-                egui::Stroke::new(1.0, egui::Color32::from_gray(60)),
-            );
-            let caption = self
-                .selected
-                .and_then(|entity| self.app.world().get::<Name>(entity))
-                .map(|name| name.0.clone())
-                .unwrap_or_else(|| "3D viewport".to_string());
-            painter.text(
-                rect.min + egui::vec2(12.0, 10.0),
-                egui::Align2::LEFT_TOP,
-                caption,
-                egui::FontId::proportional(13.0),
-                egui::Color32::LIGHT_GRAY,
-            );
-        });
 
         if !ctx.input(|input| input.pointer.any_down()) {
             self.dragging = false;

@@ -344,7 +344,10 @@ impl Renderer {
             }),
             primitive: wgpu::PrimitiveState {
                 topology: wgpu::PrimitiveTopology::TriangleList,
-                cull_mode: Some(wgpu::Face::Back),
+                // WebGPU flips Y between clip space and framebuffer, so the
+                // default CCW front-face rule would cull every outward face.
+                // Depth testing already hides the interior.
+                cull_mode: None,
                 ..Default::default()
             },
             depth_stencil: Some(wgpu::DepthStencilState {
