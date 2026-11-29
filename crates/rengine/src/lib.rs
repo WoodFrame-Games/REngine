@@ -15,5 +15,8 @@ pub mod prelude {
     #[cfg(feature = "render")]
     pub use rengine_render::{CameraUniform, Draw, Frame, Mesh, Renderer};
     #[cfg(feature = "scene")]
-    pub use rengine_scene::{collect_frame, Camera3D, Light3D, MeshRenderer, Transform3D};
+    pub use rengine_scene::{
+        collect_frame, demo_scene, load_scene, save_scene, Camera3D, Light3D, MeshRenderer, Name,
+        Rotator, SceneFile, Transform3D, Velocity,
+    };
 }

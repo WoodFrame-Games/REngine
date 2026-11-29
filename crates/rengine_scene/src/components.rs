@@ -2,6 +2,34 @@
 
 use rengine_core::{Mat4, Quat, Vec3};
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct Name(pub String);
+
+impl Default for Name {
+    fn default() -> Self {
+        Self("Entity".to_string())
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub struct Velocity {
+    pub x: f32,
+    pub y: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rotator {
+    pub radians_per_second: f32,
+}
+
+impl Default for Rotator {
+    fn default() -> Self {
+        Self {
+            radians_per_second: 1.0,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform3D {
     pub translation: Vec3,

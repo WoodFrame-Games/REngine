@@ -8,6 +8,8 @@ members = [
     "crates/rengine",
     "crates/rengine_editor",
     "crates/rengine_scene",
+    "crates/rengine_cli",
+    "crates/rengine_launcher",
     "examples/hello_window",
     "examples/hello_3d",
 ]
@@ -33,6 +35,9 @@ pollster = "0.3"
 egui = "0.28.1"
 egui-winit = { version = "0.28.1", default-features = false }
 egui-wgpu = "0.28.1"
+eframe = "0.28.1"
+serde = { version = "1", features = ["derive"] }
+ron = "0.8"
 
 [profile.dev]
 opt-level = 1

@@ -9,3 +9,5 @@ license.workspace = true
 rengine_core.workspace = true
 rengine_ecs.workspace = true
 rengine_render.workspace = true
+serde.workspace = true
+ron.workspace = true

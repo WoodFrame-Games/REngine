@@ -2,7 +2,7 @@
 
 Игровой движок на Rust. Ориентир по удобству — Unity; целевая платформа сборки — Windows. Сейчас используется тулчейн `x86_64-pc-windows-gnu` (в системе нет `link.exe`); переход на `msvc` после установки Visual Studio Build Tools.
 
-Текущее состояние: **3D-прототип поверх редактора**. Есть освещённые меши, depth buffer, камера, компоненты сцены и редактор с панелями Hierarchy / Inspector / Game / Console и режимами Play / Pause / Stop.
+Текущее состояние: **проектный цикл замкнут**. Лаунчер → создание проекта → редактор со сценой → сохранение в RON → сборка `.exe` с ассетами.
 
 Репозиторий: https://github.com/WoodFrame-Games/REngine
 
@@ -12,60 +12,81 @@
 rustc 1.91.1 (ed61e7d7e 2025-11-07)
 cargo 1.91.1 (ea2d97820 2025-10-10)
 rustup 1.29.3
-Unity Hub: 2022.3.62f3, 6000.0.74f1 (эталон по возможностям)
-egui 0.28.1 / egui-winit 0.28.1 / egui-wgpu 0.28.1 (совместимы с wgpu 0.20, winit 0.29)
+egui / egui-winit / egui-wgpu / eframe 0.28.1 (совместимы с wgpu 0.20, winit 0.29)
 ```
 
 ## Быстрый старт
 
 ```powershell
 cd C:\Work\REngine
-cargo test --workspace              # 13 тестов
+cargo build --release --workspace   # все бинарники в target\release
+cargo run -p rengine_launcher       # графический лаунчер
+cargo test --workspace              # 16 тестов
 cargo run -p hello_3d               # 3D: куб, пол, свет, камера
-cargo run -p rengine_editor         # редактор с 3D Game view
-cargo run -p hello_window           # одиночный куб, минимальная демонстрация
-cargo build --release --workspace   # релизная сборка под Windows
 ```
+
+## Полный цикл через CLI
+
+```powershell
+$re = 'C:\Work\REngine\target\release\rengine.exe'
+& $re new MyGame          # C:\Work\REngineProjects\MyGame
+& $re open MyGame         # открыть в редакторе
+& $re build MyGame        # MyGame\build\MyGame.exe + scenes + assets
+& $re run MyGame          # собрать и запустить
+& $re list                # список проектов
+```
+
+Проекты по умолчанию лежат в `C:\Work\REngineProjects`; путь меняется переменной `RENGINE_PROJECTS`.
+
+## Лаунчер
+
+`rengine_launcher` — egui-окно со списком проектов, полем New project, кнопками Open in Editor / Build EXE / Run и статусной областью. Он вызывает те же `rengine.exe` и `rengine_editor.exe`, что и CLI, и ищет их рядом со своим бинарником.
+
+## Проект
+
+```
+MyGame/
+  project.ron          имя + путь к сцене
+  scenes/main.ron      ECS-сцена в RON
+  assets/              папка под текстуры и меши (M3b)
+  src/main.rs          сгенерированный рантайм
+  Cargo.toml           зависимость от REngine по path
+  build/               готовый .exe + scenes + assets
+```
+
+Сцена сохраняется кнопкой **Save** в редакторе или Ctrl+S; загружается кнопкой **Load** и автоматически при открытии проекта. Формат — RON с версией (`SCENE_VERSION = 1`).
+
+## Свободная камера
+
+- **WASD** — движение относительно взгляда, **Q/E** — вверх/вниз;
+- **правый клик + тянуть мышь** — поворот (yaw/pitch);
+- **колесо мыши** — скорость движения.
+
+Логика вынесена в чистую функцию `step_camera` и покрыта тестами. Камера — обычная сущность с `Camera3D` + `Transform3D`, поэтому сохраняется в сцене.
 
 ## 3D
 
-- `rengine_render`: WGSL-шейдер с направленным светом и бликом, depth32, динамические uniform-смещения для model-матриц (до 256 инстансов в кадре).
-- `Mesh::cube()` и `Mesh::plane(size)` — процедурная геометрия с нормалями; меш загружается один раз, `upload_mesh` возвращает handle.
-- `rengine_scene`: компоненты `Transform3D` (позиция/поворот/масштаб), `Camera3D`, `MeshRenderer`, `Light3D`; `collect_frame(world, aspect)` превращает ECS в `Frame { camera, draws }`.
-- `Camera3D` использует `Quat::mul_vec3` для направления взгляда и in-place `Mat4::look_at`.
-- Редактор показывает ту же 3D-сцену в Game view: scene pass (depth) + UI pass (egui) в одном `CommandEncoder`.
-
-## Редактор
-
-- **Hierarchy** — список сущностей, создание через `+ Entity`, удаление по Delete.
-- **Inspector** — реестр компонентов: Name, Transform, Camera, Light, MeshRenderer, Velocity, Rotator; Add / Remove Component.
-- **Game** — 3D-предпросмотр сцены.
-- **Console** — события редактора (Play, Pause, Stop, спавн/удаление), кнопка Clear.
-- **Toolbar** — Play / Pause / Stop, Undo / Redo, FPS и число сущностей. Stop восстанавливает снимок сцены.
-
-Undo/Redo работает через снимки `World` (`#[derive(Clone)]`). Компоненты должны реализовывать `Component` (Any + Clone).
+- `rengine_render`: WGSL с направленным светом и бликом, depth32, dynamic model uniforms (256 инстансов).
+- `Mesh::cube()` / `Mesh::plane()`; handle из `upload_mesh` сохраняется в `MeshRenderer`.
+- `rengine_scene`: `Transform3D`, `Camera3D`, `MeshRenderer`, `Light3D`, `collect_frame`, `save_scene`, `load_scene`, `demo_scene`.
+- Редактор: scene pass + egui pass в одном `CommandEncoder`.
 
 ## Структура
 
 ```
 crates/
-  rengine_core    математика, время, ошибки, Entity
-  rengine_ecs     хранилище компонентов, запросы, сущности с проверкой поколения, снимки
-  rengine_app     App, плагины, системы startup/update, HeadlessRunner
-  rengine_render  wgpu-устройство, surface, depth, mesh, lit pipeline
-  rengine_scene   компоненты 3D-сцены и collect_frame
-  rengine         фасад и prelude
-  rengine_editor  редактор: egui-панели, реестр компонентов, история, Play/Stop
+  rengine_core      математика, время, ошибки, Entity
+  rengine_ecs       ECS, снимки, component_types
+  rengine_app       App, плагины, системы, HeadlessRunner
+  rengine_render    wgpu, depth, mesh, lit pipeline
+  rengine_scene     компоненты сцены, RON, collect_frame
+  rengine           фасад и prelude
+  rengine_editor    редактор: панели, реестр, история, свободная камера
+  rengine_cli       бинарник rengine: new/open/build/run/list
+  rengine_launcher  GUI-лаунчер
 examples/
-  hello_window    одиночный освещённый куб
-  hello_3d        сцена ECS: куб, пол, свет, камера
+  hello_window      минимальный куб
+  hello_3d          сцена ECS
 ```
-
-## Принципы
-
-- Простота использования: один `App`, плагины, системы, prelude.
-- Открытые модули: каждый crate можно использовать отдельно.
-- Smoke-тест без GPU: `HeadlessRunner` позволяет проверять игровую логику в CI.
-- Редактор использует тот же `App`, что и игра; рантайм не знает про редактор.
 
 План разработки и документы — в `C:\Work\FORWORK\10_REngine`.

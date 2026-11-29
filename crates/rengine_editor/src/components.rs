@@ -1,22 +1,15 @@
-//! Inspector bindings. Local types are demo components; the 3D types come
-//! from `rengine_scene` and implement the local `Inspectable` trait.
+//! Inspector bindings for all scene components. The `Inspectable` trait is
+//! local, so foreign component types can implement it here.
 
 use egui::Ui;
-use rengine::prelude::{Camera3D, Component, Light3D, MeshRenderer, Transform3D};
+use rengine::prelude::{
+    Camera3D, Component, Light3D, MeshRenderer, Name, Rotator, Transform3D, Velocity,
+};
 
 pub trait Inspectable: Component {
     fn display_name() -> &'static str;
     /// Returns true when a value was edited.
     fn draw_ui(&mut self, ui: &mut Ui) -> bool;
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct Name(pub String);
-
-impl Default for Name {
-    fn default() -> Self {
-        Self("Entity".to_string())
-    }
 }
 
 impl Inspectable for Name {
@@ -27,12 +20,6 @@ impl Inspectable for Name {
     fn draw_ui(&mut self, ui: &mut Ui) -> bool {
         ui.text_edit_singleline(&mut self.0).changed()
     }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Default)]
-pub struct Velocity {
-    pub x: f32,
-    pub y: f32,
 }
 
 impl Inspectable for Velocity {
@@ -51,19 +38,6 @@ impl Inspectable for Velocity {
                 .changed();
         });
         changed
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rotator {
-    pub radians_per_second: f32,
-}
-
-impl Default for Rotator {
-    fn default() -> Self {
-        Self {
-            radians_per_second: 1.0,
-        }
     }
 }
 

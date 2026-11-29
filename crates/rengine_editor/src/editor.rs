@@ -1,21 +1,50 @@
 //! Editor state: panels, history, play mode and the shared GPU frame.
 
-use crate::components::{Name, Rotator, Velocity};
 use crate::history::History;
 use crate::registry::ComponentRegistry;
 use egui::epaint::textures::TexturesDelta;
 use rengine::prelude::{
-    collect_frame, App, Camera3D, Entity, Light3D, Mesh, MeshRenderer, Quat, Renderer, Transform3D,
-    Vec3, World,
+    collect_frame, demo_scene, load_scene, save_scene, App, Camera3D, Entity, Light3D, Mesh,
+    MeshRenderer, Name, Quat, Renderer, Rotator, Transform3D, Vec3, Velocity, World,
 };
+use std::path::PathBuf;
 use std::time::Instant;
 use wgpu::SurfaceError;
+use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::keyboard::{KeyCode, PhysicalKey};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Mode {
     Edit,
     Play,
     Paused,
+}
+
+#[derive(Debug)]
+struct CameraInput {
+    forward: i8,
+    right: i8,
+    up: i8,
+    yaw: f32,
+    pitch: f32,
+    speed: f32,
+    right_held: bool,
+    last_cursor: Option<(f32, f32)>,
+}
+
+impl Default for CameraInput {
+    fn default() -> Self {
+        Self {
+            forward: 0,
+            right: 0,
+            up: 0,
+            yaw: 0.0,
+            pitch: -0.28,
+            speed: 3.0,
+            right_held: false,
+            last_cursor: None,
+        }
+    }
 }
 
 pub struct Editor {
@@ -36,6 +65,9 @@ pub struct Editor {
     fps: f32,
     fps_frames: u32,
     fps_elapsed: f32,
+    project_dir: PathBuf,
+    scene_path: PathBuf,
+    camera_input: CameraInput,
 }
 
 impl Editor {
@@ -43,13 +75,30 @@ impl Editor {
         egui_state: egui_winit::State,
         egui_renderer: egui_wgpu::Renderer,
         mut renderer: Renderer,
+        project_dir: PathBuf,
     ) -> Self {
         let cube = renderer.upload_mesh(&Mesh::cube());
         let plane = renderer.upload_mesh(&Mesh::plane(1.0));
+        let scene_path = project_dir.join("scenes").join("main.ron");
 
         let mut app = App::new();
         install_demo_systems(&mut app);
-        seed_scene(&mut app, cube, plane);
+        let loaded = if scene_path.exists() {
+            match load_scene(&scene_path) {
+                Ok(world) => {
+                    *app.world_mut() = world;
+                    true
+                }
+                Err(error) => {
+                    eprintln!("[rengine] failed to load {}: {error}", scene_path.display());
+                    seed_scene(&mut app, cube, plane);
+                    false
+                }
+            }
+        } else {
+            seed_scene(&mut app, cube, plane);
+            false
+        };
 
         let mut registry = ComponentRegistry::new();
         registry.register::<Name>();
@@ -80,18 +129,81 @@ impl Editor {
             fps: 0.0,
             fps_frames: 0,
             fps_elapsed: 0.0,
+            project_dir,
+            scene_path,
+            camera_input: CameraInput::default(),
         };
         editor.history.reset(editor.app.world());
-        editor.log.push("REngine editor ready".to_string());
+        editor.log.push(format!(
+            "{} — {}",
+            if loaded {
+                "scene loaded"
+            } else {
+                "REngine editor ready"
+            },
+            editor.project_dir.display()
+        ));
         editor
     }
 
-    pub fn on_window_event(
-        &mut self,
-        window: &winit::window::Window,
-        event: &winit::event::WindowEvent,
-    ) -> bool {
-        self.egui_state.on_window_event(window, event).consumed
+    pub fn on_window_event(&mut self, window: &winit::window::Window, event: &WindowEvent) -> bool {
+        let consumed = self.egui_state.on_window_event(window, event).consumed;
+        let input = &mut self.camera_input;
+        match event {
+            WindowEvent::KeyboardInput { event: key, .. } => {
+                let value = if key.state == ElementState::Pressed {
+                    1
+                } else {
+                    -1
+                };
+                match key.physical_key {
+                    PhysicalKey::Code(KeyCode::KeyW) => input.forward += value,
+                    PhysicalKey::Code(KeyCode::KeyS) => input.forward -= value,
+                    PhysicalKey::Code(KeyCode::KeyD) => input.right += value,
+                    PhysicalKey::Code(KeyCode::KeyA) => input.right -= value,
+                    PhysicalKey::Code(KeyCode::KeyE) => input.up += value,
+                    PhysicalKey::Code(KeyCode::KeyQ) => input.up -= value,
+                    _ => {}
+                }
+                input.forward = input.forward.clamp(-1, 1);
+                input.right = input.right.clamp(-1, 1);
+                input.up = input.up.clamp(-1, 1);
+            }
+            WindowEvent::Focused(false) => {
+                input.forward = 0;
+                input.right = 0;
+                input.up = 0;
+                input.right_held = false;
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Right,
+                state,
+                ..
+            } => {
+                input.right_held = *state == ElementState::Pressed;
+                input.last_cursor = None;
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let current = (position.x as f32, position.y as f32);
+                if input.right_held {
+                    if let Some(previous) = input.last_cursor {
+                        input.yaw -= (current.0 - previous.0) * 0.004;
+                        input.pitch -= (current.1 - previous.1) * 0.004;
+                        input.pitch = input.pitch.clamp(-1.5, 1.5);
+                    }
+                }
+                input.last_cursor = Some(current);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                let steps = match delta {
+                    MouseScrollDelta::LineDelta(_, y) => *y,
+                    MouseScrollDelta::PixelDelta(position) => position.y as f32 * 0.02,
+                };
+                input.speed = (input.speed * 1.1_f32.powf(steps)).clamp(0.2, 60.0);
+            }
+            _ => {}
+        }
+        consumed
     }
 
     pub fn take_input(&mut self, window: &winit::window::Window) -> egui::RawInput {
@@ -115,6 +227,7 @@ impl Editor {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
+        self.apply_camera_input(elapsed.min(0.1));
         self.fps_elapsed += elapsed;
         self.fps_frames += 1;
         if self.fps_elapsed >= 0.5 {
@@ -167,6 +280,15 @@ impl Editor {
                 {
                     let world = self.app.world_mut();
                     self.history.redo(world);
+                }
+                ui.separator();
+                let save = ui.button("Save").clicked()
+                    || ctx.input(|input| input.modifiers.ctrl && input.key_pressed(egui::Key::S));
+                if save {
+                    self.save_scene();
+                }
+                if ui.button("Load").clicked() {
+                    self.load_scene();
                 }
                 ui.separator();
                 ui.label(format!(
@@ -438,6 +560,47 @@ impl Editor {
         surface_texture.present();
     }
 
+    /// Free-fly camera: WASD moves along view axes, QE moves vertically,
+    /// right-drag looks around and the wheel changes speed.
+    fn apply_camera_input(&mut self, delta: f32) {
+        let camera = self
+            .app
+            .world()
+            .query_one::<Camera3D>()
+            .next()
+            .map(|(entity, _)| entity);
+        let Some(camera) = camera else {
+            return;
+        };
+
+        let input = &self.camera_input;
+        if let Some(transform) = self.app.world_mut().get_mut::<Transform3D>(camera) {
+            step_camera(transform, input, delta);
+        }
+    }
+
+    fn save_scene(&mut self) {
+        match save_scene(self.app.world(), &self.scene_path) {
+            Ok(()) => self
+                .log
+                .push(format!("saved {}", self.scene_path.display())),
+            Err(error) => self.log.push(format!("save failed: {error}")),
+        }
+    }
+
+    fn load_scene(&mut self) {
+        match load_scene(&self.scene_path) {
+            Ok(world) => {
+                *self.app.world_mut() = world;
+                self.selected = None;
+                self.history.reset(self.app.world());
+                self.log
+                    .push(format!("loaded {}", self.scene_path.display()));
+            }
+            Err(error) => self.log.push(format!("load failed: {error}")),
+        }
+    }
+
     fn play(&mut self) {
         if self.mode == Mode::Edit {
             self.play_backup = Some(self.app.world().clone());
@@ -475,6 +638,20 @@ impl Editor {
     }
 }
 
+fn step_camera(transform: &mut Transform3D, input: &CameraInput, delta: f32) {
+    let step = input.speed * delta;
+    let yaw = Quat::from_axis_angle(Vec3::UP, input.yaw);
+    let pitch = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), input.pitch);
+    let rotation = yaw * pitch;
+
+    let forward = rotation.mul_vec3(Vec3::FORWARD) * input.forward as f32 * step;
+    let right = rotation.mul_vec3(Vec3::new(1.0, 0.0, 0.0)) * input.right as f32 * step;
+    let vertical = Vec3::UP * input.up as f32 * step;
+
+    transform.rotation = rotation;
+    transform.translation = transform.translation + forward + right + vertical;
+}
+
 fn install_demo_systems(app: &mut App) {
     app.add_system(|ctx| {
         let delta = ctx.time.delta_seconds();
@@ -509,74 +686,38 @@ fn install_demo_systems(app: &mut App) {
 }
 
 fn seed_scene(app: &mut App, cube_mesh: usize, plane_mesh: usize) {
-    let ground = app.world_mut().spawn();
-    app.world_mut()
-        .insert(ground, Name("Ground".to_string()))
-        .unwrap();
-    app.world_mut()
-        .insert(
-            ground,
-            Transform3D::new(Vec3::ZERO, Quat::IDENTITY, Vec3::new(8.0, 1.0, 8.0)),
-        )
-        .unwrap();
-    app.world_mut()
-        .insert(
-            ground,
-            MeshRenderer::new(plane_mesh, [0.16, 0.19, 0.23, 1.0]),
-        )
-        .unwrap();
+    *app.world_mut() = demo_scene(cube_mesh, plane_mesh);
+}
 
-    let positions = [(-1.0, 0.5, 0.0), (0.0, 0.5, 0.0), (1.0, 0.5, 0.0)];
-    let colors = [
-        [0.35, 0.65, 1.0, 1.0],
-        [1.0, 0.45, 0.35, 1.0],
-        [0.5, 0.9, 0.55, 1.0],
-    ];
-    for (index, (x, y, z)) in positions.into_iter().enumerate() {
-        let entity = app.world_mut().spawn();
-        app.world_mut()
-            .insert(entity, Name(format!("Cube {}", index + 1)))
-            .unwrap();
-        app.world_mut()
-            .insert(entity, Transform3D::at(x, y, z))
-            .unwrap();
-        app.world_mut()
-            .insert(entity, MeshRenderer::new(cube_mesh, colors[index]))
-            .unwrap();
-        app.world_mut()
-            .insert(
-                entity,
-                Rotator {
-                    radians_per_second: 0.4 + index as f32 * 0.3,
-                },
-            )
-            .unwrap();
-        if index % 2 == 0 {
-            app.world_mut()
-                .insert(entity, Velocity { x: 0.08, y: 0.04 })
-                .unwrap();
-        }
+#[cfg(test)]
+mod tests {
+    use super::{step_camera, CameraInput};
+    use rengine::prelude::Transform3D;
+
+    #[test]
+    fn forward_moves_along_view_direction() {
+        let input = CameraInput {
+            pitch: 0.0,
+            forward: 1,
+            speed: 2.0,
+            ..Default::default()
+        };
+        let mut transform = Transform3D::default();
+        step_camera(&mut transform, &input, 0.5);
+        assert!((transform.translation.z + 1.0).abs() < 1e-6);
     }
 
-    let camera = app.world_mut().spawn();
-    app.world_mut()
-        .insert(camera, Name("Main Camera".to_string()))
-        .unwrap();
-    app.world_mut()
-        .insert(
-            camera,
-            Transform3D::new(
-                Vec3::new(0.0, 2.0, 6.5),
-                Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), -0.28),
-                Vec3::new(1.0, 1.0, 1.0),
-            ),
-        )
-        .unwrap();
-    app.world_mut().insert(camera, Camera3D::default()).unwrap();
-
-    let light = app.world_mut().spawn();
-    app.world_mut()
-        .insert(light, Name("Directional Light".to_string()))
-        .unwrap();
-    app.world_mut().insert(light, Light3D::default()).unwrap();
+    #[test]
+    fn yaw_changes_orientation_and_strafe_direction() {
+        let input = CameraInput {
+            right: 1,
+            yaw: std::f32::consts::FRAC_PI_2,
+            speed: 1.0,
+            ..Default::default()
+        };
+        let mut transform = Transform3D::default();
+        step_camera(&mut transform, &input, 1.0);
+        // Right vector after a 90-degree yaw points down -Z.
+        assert!((transform.translation.z + 1.0).abs() < 1e-6);
+    }
 }

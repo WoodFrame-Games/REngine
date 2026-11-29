@@ -8,6 +8,7 @@ mod registry;
 
 use editor::Editor;
 use rengine::prelude::Renderer;
+use std::path::PathBuf;
 use std::sync::Arc;
 use winit::event::{Event, WindowEvent};
 use winit::event_loop::{ControlFlow, EventLoop};
@@ -44,7 +45,16 @@ fn main() {
     );
     let egui_renderer = egui_wgpu::Renderer::new(renderer.device(), format, None, 1);
 
-    let mut editor = Editor::new(egui_state, egui_renderer, renderer);
+    let project_dir = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Work\REngineProjects\Sandbox"));
+    if let Err(error) = std::fs::create_dir_all(project_dir.join("scenes")) {
+        eprintln!("[rengine] cannot create project folder: {error}");
+        return;
+    }
+
+    let mut editor = Editor::new(egui_state, egui_renderer, renderer, project_dir);
 
     event_loop.set_control_flow(ControlFlow::Poll);
     event_loop
