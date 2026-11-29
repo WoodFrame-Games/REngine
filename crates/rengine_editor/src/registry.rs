@@ -26,6 +26,14 @@ impl ComponentRegistry {
     }
 
     pub fn register<T: Inspectable + Default>(&mut self) {
+        self.register_with::<T>(|world, entity| {
+            let _ = world.insert(entity, T::default());
+        });
+    }
+
+    /// Register a component whose default value must be supplied explicitly
+    /// (e.g. a foreign type that cannot implement `Default` here).
+    pub fn register_with<T: Inspectable>(&mut self, add: AddFn) {
         self.entries.push(Entry {
             type_id: TypeId::of::<T>(),
             name: T::display_name(),
@@ -33,9 +41,7 @@ impl ComponentRegistry {
                 Some(component) => component.draw_ui(ui),
                 None => false,
             },
-            add: |world, entity| {
-                let _ = world.insert(entity, T::default());
-            },
+            add,
         });
     }
 

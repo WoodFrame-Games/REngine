@@ -1,10 +1,13 @@
 //! Editor state: panels, history, play mode and the shared GPU frame.
 
-use crate::components::{Name, Rotator, Transform, Velocity};
+use crate::components::{Name, Rotator, Velocity};
 use crate::history::History;
 use crate::registry::ComponentRegistry;
 use egui::epaint::textures::TexturesDelta;
-use rengine::prelude::{App, Entity, Renderer, World};
+use rengine::prelude::{
+    collect_frame, App, Camera3D, Entity, Light3D, Mesh, MeshRenderer, Quat, Renderer, Transform3D,
+    Vec3, World,
+};
 use std::time::Instant;
 use wgpu::SurfaceError;
 
@@ -37,15 +40,23 @@ impl Editor {
     pub fn new(
         egui_state: egui_winit::State,
         egui_renderer: egui_wgpu::Renderer,
-        renderer: Renderer,
+        mut renderer: Renderer,
     ) -> Self {
+        let cube = renderer.upload_mesh(&Mesh::cube());
+        let plane = renderer.upload_mesh(&Mesh::plane(1.0));
+
         let mut app = App::new();
         install_demo_systems(&mut app);
-        seed_scene(&mut app);
+        seed_scene(&mut app, cube, plane);
 
         let mut registry = ComponentRegistry::new();
         registry.register::<Name>();
-        registry.register::<Transform>();
+        registry.register::<Transform3D>();
+        registry.register::<Camera3D>();
+        registry.register::<Light3D>();
+        registry.register_with::<MeshRenderer>(|world, entity| {
+            let _ = world.insert(entity, MeshRenderer::new(0, [1.0, 1.0, 1.0, 1.0]));
+        });
         registry.register::<Velocity>();
         registry.register::<Rotator>();
 
@@ -173,7 +184,7 @@ impl Editor {
                         .unwrap();
                     self.app
                         .world_mut()
-                        .insert(entity, Transform::default())
+                        .insert(entity, Transform3D::default())
                         .unwrap();
                     self.selected = Some(entity);
                     self.history.checkpoint(&before);
@@ -290,17 +301,18 @@ impl Editor {
                 0.0,
                 egui::Stroke::new(1.0, egui::Color32::from_gray(60)),
             );
-            let center = rect.center();
-            for (entity, transform) in self.app.world().query_one::<Transform>() {
-                let position =
-                    egui::pos2(center.x + transform.x * 50.0, center.y - transform.y * 50.0);
-                let color = if self.selected == Some(entity) {
-                    egui::Color32::GOLD
-                } else {
-                    egui::Color32::from_rgb(96, 170, 230)
-                };
-                painter.circle_filled(position, 9.0, color);
-            }
+            let caption = self
+                .selected
+                .and_then(|entity| self.app.world().get::<Name>(entity))
+                .map(|name| name.0.clone())
+                .unwrap_or_else(|| "3D viewport".to_string());
+            painter.text(
+                rect.min + egui::vec2(12.0, 10.0),
+                egui::Align2::LEFT_TOP,
+                caption,
+                egui::FontId::proportional(13.0),
+                egui::Color32::LIGHT_GRAY,
+            );
         });
 
         if !ctx.input(|input| input.pointer.any_down()) {
@@ -309,11 +321,15 @@ impl Editor {
     }
 
     pub fn render_frame(&mut self, pixels_per_point: f32) {
-        let frame = match self.renderer.surface().get_current_texture() {
-            Ok(frame) => frame,
+        let (width, height) = {
+            let config = self.renderer.config();
+            (config.width.max(1), config.height.max(1))
+        };
+
+        let surface_texture = match self.renderer.surface().get_current_texture() {
+            Ok(texture) => texture,
             Err(SurfaceError::Lost | SurfaceError::Outdated) => {
-                let config = self.renderer.config();
-                self.renderer.resize(config.width, config.height);
+                self.renderer.resize(width, height);
                 return;
             }
             Err(error) => {
@@ -321,15 +337,16 @@ impl Editor {
                 return;
             }
         };
-
-        let view = frame
+        let view = surface_texture
             .texture
             .create_view(&wgpu::TextureViewDescriptor::default());
-        let config = self.renderer.config();
         let screen = egui_wgpu::ScreenDescriptor {
-            size_in_pixels: [config.width.max(1), config.height.max(1)],
+            size_in_pixels: [width, height],
             pixels_per_point,
         };
+
+        let scene = collect_frame(self.app.world(), width as f32 / height as f32);
+        self.renderer.set_camera(scene.camera);
 
         let device = self.renderer.device();
         let queue = self.renderer.queue();
@@ -348,9 +365,10 @@ impl Editor {
             renderer.update_buffers(device, queue, &mut encoder, &self.paint_jobs, &screen)
         };
 
+        // Scene pass: clears color and depth, draws the 3D world.
         {
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("editor pass"),
+                label: Some("editor scene pass"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &view,
                     resolve_target: None,
@@ -364,11 +382,36 @@ impl Editor {
                         store: wgpu::StoreOp::Store,
                     },
                 })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: self.renderer.depth_view(),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                timestamp_writes: None,
+                occlusion_query_set: None,
+            });
+            self.renderer.draw_scene(&mut pass, &scene.draws);
+        }
+
+        // UI pass: loads color, no depth — egui has no depth state.
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("editor ui pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
                 depth_stencil_attachment: None,
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
-            self.renderer.draw_game(&mut pass);
             self.egui_renderer
                 .render(&mut pass, &self.paint_jobs, &screen);
         }
@@ -382,7 +425,7 @@ impl Editor {
                 .into_iter()
                 .chain(std::iter::once(encoder.finish())),
         );
-        frame.present();
+        surface_texture.present();
     }
 
     fn play(&mut self) {
@@ -425,47 +468,70 @@ impl Editor {
 fn install_demo_systems(app: &mut App) {
     app.add_system(|ctx| {
         let delta = ctx.time.delta_seconds();
-        let rotations: Vec<(Entity, f32)> = ctx
+        let rotations: Vec<(Entity, Quat)> = ctx
             .world
-            .query_two::<Transform, Rotator>()
-            .map(|(entity, _, rotator)| (entity, rotator.radians_per_second))
+            .query_one::<Rotator>()
+            .map(|(entity, rotator)| {
+                (
+                    entity,
+                    Quat::from_axis_angle(Vec3::UP, rotator.radians_per_second * delta),
+                )
+            })
             .collect();
-        for (entity, speed) in rotations {
-            if let Some(transform) = ctx.world.get_mut::<Transform>(entity) {
-                transform.z += speed * delta;
+        for (entity, turn) in rotations {
+            if let Some(transform) = ctx.world.get_mut::<Transform3D>(entity) {
+                transform.rotation = turn * transform.rotation;
             }
         }
 
         let motions: Vec<(Entity, f32, f32)> = ctx
             .world
-            .query_two::<Transform, Velocity>()
-            .map(|(entity, _, velocity)| (entity, velocity.x, velocity.y))
+            .query_one::<Velocity>()
+            .map(|(entity, velocity)| (entity, velocity.x, velocity.y))
             .collect();
         for (entity, vx, vy) in motions {
-            if let Some(transform) = ctx.world.get_mut::<Transform>(entity) {
-                transform.x += vx * delta;
-                transform.y += vy * delta;
+            if let Some(transform) = ctx.world.get_mut::<Transform3D>(entity) {
+                transform.translation.x += vx * delta;
+                transform.translation.y += vy * delta;
             }
         }
     });
 }
 
-fn seed_scene(app: &mut App) {
-    let positions = [(-1.0, 0.0), (0.0, 0.45), (1.0, -0.25)];
-    for (index, (x, y)) in positions.into_iter().enumerate() {
+fn seed_scene(app: &mut App, cube_mesh: usize, plane_mesh: usize) {
+    let ground = app.world_mut().spawn();
+    app.world_mut()
+        .insert(ground, Name("Ground".to_string()))
+        .unwrap();
+    app.world_mut()
+        .insert(
+            ground,
+            Transform3D::new(Vec3::ZERO, Quat::IDENTITY, Vec3::new(8.0, 1.0, 8.0)),
+        )
+        .unwrap();
+    app.world_mut()
+        .insert(
+            ground,
+            MeshRenderer::new(plane_mesh, [0.16, 0.19, 0.23, 1.0]),
+        )
+        .unwrap();
+
+    let positions = [(-1.0, 0.5, 0.0), (0.0, 0.5, 0.0), (1.0, 0.5, 0.0)];
+    let colors = [
+        [0.35, 0.65, 1.0, 1.0],
+        [1.0, 0.45, 0.35, 1.0],
+        [0.5, 0.9, 0.55, 1.0],
+    ];
+    for (index, (x, y, z)) in positions.into_iter().enumerate() {
         let entity = app.world_mut().spawn();
         app.world_mut()
-            .insert(entity, Name(format!("Object {}", index + 1)))
+            .insert(entity, Name(format!("Cube {}", index + 1)))
             .unwrap();
         app.world_mut()
-            .insert(
-                entity,
-                Transform {
-                    x,
-                    y,
-                    z: index as f32 * 0.2,
-                },
-            )
+            .insert(entity, Transform3D::at(x, y, z))
+            .unwrap();
+        app.world_mut()
+            .insert(entity, MeshRenderer::new(cube_mesh, colors[index]))
             .unwrap();
         app.world_mut()
             .insert(
@@ -481,4 +547,26 @@ fn seed_scene(app: &mut App) {
                 .unwrap();
         }
     }
+
+    let camera = app.world_mut().spawn();
+    app.world_mut()
+        .insert(camera, Name("Main Camera".to_string()))
+        .unwrap();
+    app.world_mut()
+        .insert(
+            camera,
+            Transform3D::new(
+                Vec3::new(0.0, 2.0, 6.5),
+                Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), -0.28),
+                Vec3::new(1.0, 1.0, 1.0),
+            ),
+        )
+        .unwrap();
+    app.world_mut().insert(camera, Camera3D::default()).unwrap();
+
+    let light = app.world_mut().spawn();
+    app.world_mut()
+        .insert(light, Name("Directional Light".to_string()))
+        .unwrap();
+    app.world_mut().insert(light, Light3D::default()).unwrap();
 }

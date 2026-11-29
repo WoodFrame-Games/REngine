@@ -1,0 +1,11 @@
+[package]
+name = "rengine_scene"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rengine_core.workspace = true
+rengine_ecs.workspace = true
+rengine_render.workspace = true

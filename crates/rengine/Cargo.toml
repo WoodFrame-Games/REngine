@@ -8,9 +8,11 @@ license.workspace = true
 [features]
 default = []
 render = ["dep:rengine_render"]
+scene = ["render", "dep:rengine_scene"]
 
 [dependencies]
 rengine_core.workspace = true
 rengine_ecs.workspace = true
 rengine_app.workspace = true
 rengine_render = { workspace = true, optional = true }
+rengine_scene = { workspace = true, optional = true }

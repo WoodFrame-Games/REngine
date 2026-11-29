@@ -103,6 +103,19 @@ pub struct Quat {
     pub w: f32,
 }
 
+impl Mul for Quat {
+    type Output = Self;
+
+    fn mul(self, rhs: Self) -> Self {
+        Self {
+            w: self.w * rhs.w - self.x * rhs.x - self.y * rhs.y - self.z * rhs.z,
+            x: self.w * rhs.x + self.x * rhs.w + self.y * rhs.z - self.z * rhs.y,
+            y: self.w * rhs.y - self.x * rhs.z + self.y * rhs.w + self.z * rhs.x,
+            z: self.w * rhs.z + self.x * rhs.y - self.y * rhs.x + self.z * rhs.w,
+        }
+    }
+}
+
 impl Quat {
     pub const IDENTITY: Self = Self {
         x: 0.0,
@@ -135,6 +148,13 @@ impl Quat {
                 w: self.w / len,
             }
         }
+    }
+
+    pub fn mul_vec3(self, vector: Vec3) -> Vec3 {
+        let q = self.normalize();
+        let qv = Vec3::new(q.x, q.y, q.z);
+        let cross = qv.cross(vector) + vector * q.w;
+        vector + qv.cross(cross) * 2.0
     }
 
     pub fn to_mat4(self) -> Mat4 {
@@ -280,6 +300,17 @@ mod tests {
         let m = Mat4::translation(1.0, 2.0, 3.0) * Mat4::scaling(2.0, 2.0, 2.0);
         assert_eq!(m.columns[3], [1.0, 2.0, 3.0, 1.0]);
         assert_eq!(m.columns[0], [2.0, 0.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn quaternion_composition_rotates_vectors() {
+        use super::Quat;
+        let yaw = Quat::from_axis_angle(Vec3::UP, std::f32::consts::FRAC_PI_2);
+        let quarter = yaw.mul_vec3(Vec3::FORWARD);
+        assert!((quarter.x + 1.0).abs() < 1e-6, "got {quarter:?}");
+        let half_turn = yaw * yaw;
+        let reversed = half_turn.mul_vec3(Vec3::FORWARD);
+        assert!((reversed.z - 1.0).abs() < 1e-6, "got {reversed:?}");
     }
 
     #[test]

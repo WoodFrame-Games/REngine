@@ -7,7 +7,9 @@ members = [
     "crates/rengine_render",
     "crates/rengine",
     "crates/rengine_editor",
+    "crates/rengine_scene",
     "examples/hello_window",
+    "examples/hello_3d",
 ]
 
 [workspace.package]
@@ -21,6 +23,7 @@ rengine_core = { path = "crates/rengine_core" }
 rengine_ecs = { path = "crates/rengine_ecs" }
 rengine_app = { path = "crates/rengine_app" }
 rengine_render = { path = "crates/rengine_render" }
+rengine_scene = { path = "crates/rengine_scene" }
 rengine = { path = "crates/rengine" }
 # Pinned for the prototype: wgpu 0.20 + winit 0.29 is a stable, documented pairing.
 # Re-evaluate at milestone M1 against the then-current releases.

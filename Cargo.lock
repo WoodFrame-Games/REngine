@@ -697,6 +697,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hello_3d"
+version = "0.1.0"
+dependencies = [
+ "rengine",
+ "winit",
+]
+
+[[package]]
 name = "hello_window"
 version = "0.1.0"
 dependencies = [
@@ -1253,6 +1261,7 @@ dependencies = [
  "rengine_core",
  "rengine_ecs",
  "rengine_render",
+ "rengine_scene",
 ]
 
 [[package]]
@@ -1295,6 +1304,15 @@ dependencies = [
  "rengine_core",
  "wgpu",
  "winit",
+]
+
+[[package]]
+name = "rengine_scene"
+version = "0.1.0"
+dependencies = [
+ "rengine_core",
+ "rengine_ecs",
+ "rengine_render",
 ]
 
 [[package]]

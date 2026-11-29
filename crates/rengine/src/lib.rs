@@ -5,11 +5,15 @@ pub use rengine_core as core;
 pub use rengine_ecs as ecs;
 #[cfg(feature = "render")]
 pub use rengine_render as render;
+#[cfg(feature = "scene")]
+pub use rengine_scene as scene;
 
 pub mod prelude {
     pub use rengine_app::{App, AppContext, Commands, HeadlessRunner, Plugin, Runner};
     pub use rengine_core::{Entity, Mat4, Quat, Time, Vec3};
     pub use rengine_ecs::{Component, World};
     #[cfg(feature = "render")]
-    pub use rengine_render::Renderer;
+    pub use rengine_render::{CameraUniform, Draw, Frame, Mesh, Renderer};
+    #[cfg(feature = "scene")]
+    pub use rengine_scene::{collect_frame, Camera3D, Light3D, MeshRenderer, Transform3D};
 }
