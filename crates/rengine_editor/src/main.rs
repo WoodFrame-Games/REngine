@@ -60,6 +60,7 @@ fn main() {
     event_loop
         .run(move |event, elwt| match event {
             Event::WindowEvent { event, .. } => {
+                editor.on_gizmo_event(&window, &event);
                 let _consumed = editor.on_window_event(&window, &event);
                 if let WindowEvent::Resized(size) = &event {
                     editor.renderer.resize(size.width, size.height);

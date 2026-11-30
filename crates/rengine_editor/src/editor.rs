@@ -20,6 +20,40 @@ pub enum Mode {
     Paused,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GizmoAxis {
+    X,
+    Y,
+    Z,
+}
+
+impl GizmoAxis {
+    fn vector(self) -> Vec3 {
+        match self {
+            Self::X => Vec3::new(1.0, 0.0, 0.0),
+            Self::Y => Vec3::UP,
+            Self::Z => Vec3::new(0.0, 0.0, 1.0),
+        }
+    }
+
+    fn color(self) -> egui::Color32 {
+        match self {
+            Self::X => egui::Color32::from_rgb(230, 90, 90),
+            Self::Y => egui::Color32::from_rgb(110, 210, 110),
+            Self::Z => egui::Color32::from_rgb(100, 150, 240),
+        }
+    }
+}
+
+#[derive(Debug)]
+struct GizmoDrag {
+    axis: GizmoAxis,
+    start_translation: Vec3,
+    screen_direction: egui::Vec2,
+    world_per_pixel: f32,
+    last_cursor: egui::Pos2,
+}
+
 #[derive(Debug)]
 struct CameraInput {
     forward: i8,
@@ -75,6 +109,7 @@ pub struct Editor {
     move_z: i8,
     shift_held: bool,
     object_moving: bool,
+    gizmo_drag: Option<GizmoDrag>,
 }
 
 impl Editor {
@@ -146,6 +181,7 @@ impl Editor {
             move_z: 0,
             shift_held: false,
             object_moving: false,
+            gizmo_drag: None,
         };
         editor.history.reset(editor.app.world());
         editor.log.push(format!(
@@ -210,15 +246,6 @@ impl Editor {
                 input.right_held = *state == ElementState::Pressed;
                 input.last_cursor = None;
             }
-            WindowEvent::MouseInput {
-                button: MouseButton::Left,
-                state: ElementState::Released,
-                ..
-            } => {
-                if !input.right_held {
-                    self.pending_click = self.cursor_pos;
-                }
-            }
             WindowEvent::CursorMoved { position, .. } => {
                 let current = (position.x as f32, position.y as f32);
                 if input.right_held {
@@ -241,6 +268,99 @@ impl Editor {
             _ => {}
         }
         consumed
+    }
+
+    /// Gizmo arrows: left-press grabs an axis, drag changes the 3D position.
+    pub fn on_gizmo_event(&mut self, window: &winit::window::Window, event: &WindowEvent) {
+        let scale = window.scale_factor() as f32;
+        match event {
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state: ElementState::Pressed,
+                ..
+            } => {
+                if let Some((x, y)) = self.cursor_pos {
+                    let point = egui::pos2(x / scale, y / scale);
+                    self.gizmo_drag = self.begin_gizmo_drag(point);
+                    if self.gizmo_drag.is_none() {
+                        self.pending_click = Some((x, y));
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state: ElementState::Released,
+                ..
+            } => {
+                if self.gizmo_drag.take().is_some() {
+                    self.log.push("gizmo drag finished".to_string());
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                let point = egui::pos2(position.x as f32 / scale, position.y as f32 / scale);
+                if let Some(drag) = self.gizmo_drag.as_mut() {
+                    let delta = point - drag.last_cursor;
+                    let amount = delta.dot(drag.screen_direction)
+                        / drag.screen_direction.length_sq().max(1e-6);
+                    let translation = drag.start_translation
+                        + drag.axis.vector() * (amount * drag.world_per_pixel);
+                    if let Some(entity) = self.selected {
+                        if let Some(transform) = self.app.world_mut().get_mut::<Transform3D>(entity)
+                        {
+                            transform.translation = translation;
+                        }
+                    }
+                    drag.last_cursor = point;
+                }
+            }
+            WindowEvent::Focused(false) => self.gizmo_drag = None,
+            _ => {}
+        }
+    }
+
+    fn begin_gizmo_drag(&mut self, point: egui::Pos2) -> Option<GizmoDrag> {
+        let entity = self.selected?;
+        let (transform, camera_transform, camera) = {
+            let world = self.app.world();
+            let transform = *world.get::<Transform3D>(entity)?;
+            let (_, camera_transform, camera) =
+                world.query_two::<Transform3D, Camera3D>().next()?;
+            (transform, *camera_transform, *camera)
+        };
+        let rect = self.game_view_rect;
+        let (center, _) = project_world(transform.translation, &camera_transform, &camera, rect)?;
+
+        let mut best: Option<(f32, GizmoAxis, egui::Vec2, f32)> = None;
+        for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
+            let (tip, depth) = project_world(
+                transform.translation + axis.vector(),
+                &camera_transform,
+                &camera,
+                rect,
+            )?;
+            let direction = tip - center;
+            let distance = distance_to_segment(point, center, tip);
+            if distance < 14.0 && best.is_none_or(|(current, _, _, _)| distance < current) {
+                let world_per_pixel =
+                    2.0 * depth * (camera.fov_y * 0.5).tan() / rect.height().max(1.0);
+                best = Some((distance, axis, direction, world_per_pixel));
+            }
+        }
+
+        let (_, axis, direction, world_per_pixel) = best?;
+        let before = self.app.world().clone();
+        if self.history.can_undo() {
+            self.history.checkpoint(&before);
+        } else {
+            self.history.reset(&before);
+        }
+        Some(GizmoDrag {
+            axis,
+            start_translation: transform.translation,
+            screen_direction: direction,
+            world_per_pixel,
+            last_cursor: point,
+        })
     }
 
     pub fn take_input(&mut self, window: &winit::window::Window) -> egui::RawInput {
@@ -488,6 +608,34 @@ impl Editor {
                     egui::FontId::proportional(13.0),
                     egui::Color32::LIGHT_GRAY,
                 );
+
+                if let Some(entity) = self.selected {
+                    let world = self.app.world();
+                    if let Some(transform) = world.get::<Transform3D>(entity) {
+                        if let Some((_, camera_transform, camera)) =
+                            world.query_two::<Transform3D, Camera3D>().next()
+                        {
+                            if let Some((center, _)) =
+                                project_world(transform.translation, camera_transform, camera, rect)
+                            {
+                                for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
+                                    if let Some((tip, _)) = project_world(
+                                        transform.translation + axis.vector(),
+                                        camera_transform,
+                                        camera,
+                                        rect,
+                                    ) {
+                                        painter.line_segment(
+                                            [center, tip],
+                                            egui::Stroke::new(2.5, axis.color()),
+                                        );
+                                        painter.circle_filled(tip, 5.0, axis.color());
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             });
 
         if !ctx.input(|input| input.pointer.any_down()) {
@@ -749,6 +897,45 @@ impl Editor {
     }
 }
 
+/// Project a world point into Game view points, returning its camera depth.
+fn project_world(
+    point: Vec3,
+    camera_transform: &Transform3D,
+    camera: &Camera3D,
+    rect: egui::Rect,
+) -> Option<(egui::Pos2, f32)> {
+    let relative = point - camera_transform.translation;
+    let rotation = camera_transform.rotation;
+    let right = rotation.mul_vec3(Vec3::new(1.0, 0.0, 0.0));
+    let up = rotation.mul_vec3(Vec3::UP);
+    let forward = rotation.mul_vec3(Vec3::FORWARD);
+    let depth = relative.dot(forward);
+    if depth <= 0.01 || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return None;
+    }
+    let tangent = (camera.fov_y * 0.5).tan();
+    let aspect = rect.width() / rect.height();
+    let ndc_x = relative.dot(right) / (depth * tangent * aspect);
+    let ndc_y = relative.dot(up) / (depth * tangent);
+    Some((
+        egui::pos2(
+            rect.min.x + (ndc_x * 0.5 + 0.5) * rect.width(),
+            rect.min.y + (0.5 - ndc_y * 0.5) * rect.height(),
+        ),
+        depth,
+    ))
+}
+
+fn distance_to_segment(point: egui::Pos2, start: egui::Pos2, end: egui::Pos2) -> f32 {
+    let segment = end - start;
+    let length_squared = segment.length_sq();
+    if length_squared <= 1e-6 {
+        return point.distance(start);
+    }
+    let ratio = ((point - start).dot(segment) / length_squared).clamp(0.0, 1.0);
+    point.distance(start + segment * ratio)
+}
+
 /// Cast a ray through a point in the Game view and select the nearest mesh.
 fn pick_object(
     world: &rengine::prelude::World,
@@ -886,8 +1073,29 @@ fn seed_scene(app: &mut App, cube_mesh: usize, plane_mesh: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{ray_hits_box, selection_movement, step_camera, CameraInput};
-    use rengine::prelude::{Quat, Transform3D, Vec3};
+    use super::{
+        distance_to_segment, project_world, ray_hits_box, selection_movement, step_camera,
+        CameraInput,
+    };
+    use rengine::prelude::{Camera3D, Quat, Transform3D, Vec3};
+
+    #[test]
+    fn projection_and_segment_distance() {
+        let camera_transform = Transform3D::at(0.0, 2.0, 6.5);
+        let camera = Camera3D::default();
+        let rect = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1000.0, 500.0));
+        let (point, depth) = project_world(Vec3::ZERO, &camera_transform, &camera, rect).unwrap();
+        assert!(depth > 0.0);
+        assert!(point.x > 0.0 && point.x < 1000.0);
+        assert!(point.y > 0.0 && point.y < 500.0);
+
+        let distance = distance_to_segment(
+            egui::pos2(5.0, 5.0),
+            egui::pos2(0.0, 0.0),
+            egui::pos2(10.0, 0.0),
+        );
+        assert!((distance - 5.0).abs() < 1e-5);
+    }
 
     #[test]
     fn arrows_move_relative_to_camera() {
