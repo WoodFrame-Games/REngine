@@ -17,12 +17,18 @@ pub fn collect_frame(world: &World, aspect: f32) -> Frame {
         None => (Mat4::IDENTITY, Vec3::ZERO),
     };
 
-    let light = match world.query_one::<Light3D>().next() {
-        Some((_, value)) => {
+    let (light, light_position) = match world.query_two::<Transform3D, Light3D>().next() {
+        Some((_, transform, value)) => {
             let direction = value.direction.normalize();
-            [direction.x, direction.y, direction.z, value.intensity]
+            (
+                [direction.x, direction.y, direction.z, value.intensity],
+                transform.translation,
+            )
         }
-        None => CameraUniform::default().light,
+        None => {
+            let default = CameraUniform::default();
+            (default.light, default.light_position)
+        }
     };
 
     let draws = world
@@ -38,6 +44,7 @@ pub fn collect_frame(world: &World, aspect: f32) -> Frame {
             view_proj,
             position,
             light,
+            light_position,
         },
         draws,
     }

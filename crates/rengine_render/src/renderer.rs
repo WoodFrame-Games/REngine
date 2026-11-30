@@ -11,7 +11,7 @@ use winit::window::Window;
 pub const MAX_DRAWS: usize = 256;
 pub const SHADOW_SIZE: u32 = 2048;
 const MODEL_STRIDE: u64 = 256;
-const CAMERA_SIZE: u64 = 160;
+const CAMERA_SIZE: u64 = 176;
 const MODEL_SIZE: u64 = 96;
 const LIGHT_SIZE: u64 = 64;
 
@@ -20,6 +20,7 @@ struct Camera {
     view_proj: mat4x4<f32>,
     position: vec4<f32>,
     light: vec4<f32>,
+    light_position: vec4<f32>,
     light_view_proj: mat4x4<f32>,
 };
 
@@ -142,6 +143,8 @@ pub struct CameraUniform {
     pub view_proj: Mat4,
     pub position: Vec3,
     pub light: [f32; 4],
+    /// World position of the light source (used for the shadow camera).
+    pub light_position: Vec3,
 }
 
 impl Default for CameraUniform {
@@ -150,6 +153,7 @@ impl Default for CameraUniform {
             view_proj: Mat4::IDENTITY,
             position: Vec3::ZERO,
             light: [-0.4, 1.0, 0.6, 0.85],
+            light_position: Vec3::new(-6.0, 14.0, 9.0),
         }
     }
 }
@@ -187,11 +191,17 @@ fn matrix_values(matrix: Mat4) -> [f32; 16] {
 }
 
 fn camera_bytes(camera: CameraUniform, light_view_proj: Mat4) -> Vec<u8> {
-    let mut values = [0.0f32; 40];
+    let mut values = [0.0f32; 44];
     values[..16].copy_from_slice(&matrix_values(camera.view_proj));
     values[16..20].copy_from_slice(&[camera.position.x, camera.position.y, camera.position.z, 1.0]);
     values[20..24].copy_from_slice(&camera.light);
-    values[24..].copy_from_slice(&matrix_values(light_view_proj));
+    values[24..28].copy_from_slice(&[
+        camera.light_position.x,
+        camera.light_position.y,
+        camera.light_position.z,
+        1.0,
+    ]);
+    values[28..].copy_from_slice(&matrix_values(light_view_proj));
     bytes_from_floats(&values)
 }
 
@@ -205,13 +215,14 @@ fn model_bytes(model: Mat4, color: [f32; 4], textured: bool) -> Vec<u8> {
 
 fn light_matrix(camera: &CameraUniform) -> Mat4 {
     let direction = Vec3::new(camera.light[0], camera.light[1], camera.light[2]).normalize();
-    let eye = direction * 14.0;
+    let eye = camera.light_position;
+    let target = eye - direction * 10.0;
     let up = if direction.y.abs() > 0.95 {
         Vec3::new(0.0, 0.0, 1.0)
     } else {
         Vec3::UP
     };
-    let view = Mat4::look_at(eye, Vec3::ZERO, up);
+    let view = Mat4::look_at(eye, target, up);
     let projection = Mat4::orthographic(-10.0, 10.0, -10.0, 10.0, 0.1, 40.0);
     projection * view
 }
@@ -1020,5 +1031,19 @@ impl Renderer {
         }
         self.queue.submit(Some(encoder.finish()));
         surface_texture.present();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{light_matrix, CameraUniform};
+    use rengine_core::Vec3;
+
+    #[test]
+    fn light_position_moves_shadow_camera() {
+        let mut camera = CameraUniform::default();
+        let before = light_matrix(&camera);
+        camera.light_position = Vec3::new(12.0, 6.0, -4.0);
+        assert_ne!(light_matrix(&camera), before);
     }
 }

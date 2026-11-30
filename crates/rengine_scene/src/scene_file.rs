@@ -134,6 +134,7 @@ pub fn demo_scene(cube: usize, plane: usize) -> World {
     world
         .insert(light, Name("Directional Light".to_string()))
         .ok();
+    world.insert(light, Transform3D::at(-6.0, 14.0, 9.0)).ok();
     world.insert(light, Light3D::default()).ok();
     world
 }

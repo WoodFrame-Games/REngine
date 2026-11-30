@@ -76,7 +76,7 @@ MyGame/
 - `rengine_render`: WGSL с направленным светом и бликом, depth32, dynamic model uniforms (256 инстансов).
 - `Mesh::cube()` / `Mesh::plane()`; handle из `upload_mesh` сохраняется в `MeshRenderer`.
 - `rengine_scene`: `Transform3D`, `Camera3D`, `MeshRenderer`, `Light3D`, `Material`-данные в `MeshRenderer.texture`, `collect_frame`, `save_scene`, `load_scene`, `demo_scene`.
-- Тени: shadow map 2048², отдельный depth-only pass, PCF-сравнение; направление берётся из `Light3D`, свет ставится над сценой.
+- Тени: shadow map 2048², отдельный depth-only pass, PCF-сравнение. Позиция источника берётся из `Transform3D` сущности с `Light3D`, направление — из `Light3D.direction`. Перемещение источника гизмо сразу меняет тени в рантайме.
 - Текстуры: RGBA8 загрузка PNG/JPG через `rengine_asset`, белая текстура по умолчанию, UV в вершинах меша.
 - Модели: `rengine_asset::load_gltf` читает все примитивы glTF 2.0 (позиции/нормали/UV/индексы/базовая текстура).
 - Редактор: в Inspector поле Import asset + кнопки **Texture** / **Model**; пути сохраняются в сцене и переимпортируются при загрузке.

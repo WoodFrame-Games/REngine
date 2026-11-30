@@ -55,6 +55,7 @@ fn main() {
                         view_proj,
                         position: eye,
                         light: [-0.4, 1.0, 0.6, 0.85],
+                        light_position: Vec3::new(-6.0, 14.0, 9.0),
                     },
                     draws: vec![Draw::new(cube, model, [0.25, 0.55, 1.0, 1.0])],
                 });
