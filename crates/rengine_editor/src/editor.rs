@@ -187,6 +187,7 @@ impl Editor {
             gizmo_drag: None,
             import_path: String::new(),
         };
+        editor.ensure_light_transform();
         editor.history.reset(editor.app.world());
         editor.log.push(format!(
             "{} — {}",
@@ -627,12 +628,44 @@ impl Editor {
                     egui::Color32::LIGHT_GRAY,
                 );
 
-                if let Some(entity) = self.selected {
-                    let world = self.app.world();
-                    if let Some(transform) = world.get::<Transform3D>(entity) {
-                        if let Some((_, camera_transform, camera)) =
-                            world.query_two::<Transform3D, Camera3D>().next()
-                        {
+                let world = self.app.world();
+                if let Some((_, camera_transform, camera)) =
+                    world.query_two::<Transform3D, Camera3D>().next()
+                {
+                    // Light beam: source → scene centre, always visible.
+                    if let Some((_, light_transform, light)) =
+                        world.query_two::<Transform3D, Light3D>().next()
+                    {
+                        let source = light_transform.translation;
+                        let direction = source.normalize();
+                        let direction = if direction.length() > 0.001 {
+                            direction
+                        } else {
+                            light.direction.normalize()
+                        };
+                        // Beam points where the light travels — toward the scene.
+                        let end = source - direction * 4.0;
+                        if let (Some((from, _)), Some((to, _))) = (
+                            project_world(source, camera_transform, camera, rect),
+                            project_world(end, camera_transform, camera, rect),
+                        ) {
+                            let color = egui::Color32::YELLOW;
+                            painter.line_segment([from, to], egui::Stroke::new(2.0, color));
+                            painter.circle_filled(from, 5.0, color);
+                            painter.circle_stroke(to, 6.0, egui::Stroke::new(2.0, color));
+                            painter.text(
+                                to + egui::vec2(0.0, -14.0),
+                                egui::Align2::CENTER_CENTER,
+                                "light",
+                                egui::FontId::proportional(11.0),
+                                color,
+                            );
+                        }
+                    }
+
+                    // Selection gizmo axes.
+                    if let Some(entity) = self.selected {
+                        if let Some(transform) = world.get::<Transform3D>(entity) {
                             if let Some((center, _)) =
                                 project_world(transform.translation, camera_transform, camera, rect)
                             {
@@ -936,6 +969,33 @@ impl Editor {
         }
     }
 
+    fn ensure_light_transform(&mut self) {
+        let light_entity = self
+            .app
+            .world()
+            .query_one::<Light3D>()
+            .next()
+            .map(|(entity, _)| entity);
+        let has_transform = light_entity
+            .map(|entity| self.app.world().get::<Transform3D>(entity).is_some())
+            .unwrap_or(true);
+        if has_transform {
+            return;
+        }
+        let light = self
+            .app
+            .world()
+            .query_one::<Light3D>()
+            .next()
+            .map(|(entity, _)| entity);
+        if let Some(entity) = light {
+            self.app
+                .world_mut()
+                .insert(entity, Transform3D::at(-3.0, 3.0, 2.0))
+                .ok();
+        }
+    }
+
     fn reimport_assets(&mut self) {
         let entities = self.app.world().entities();
         for entity in entities {
@@ -990,6 +1050,7 @@ impl Editor {
         match load_scene(&self.scene_path) {
             Ok(world) => {
                 *self.app.world_mut() = world;
+                self.ensure_light_transform();
                 self.reimport_assets();
                 self.selected = None;
                 self.history.reset(self.app.world());

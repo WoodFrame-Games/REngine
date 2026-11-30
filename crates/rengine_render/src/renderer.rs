@@ -79,7 +79,7 @@ fn fs(input: VertexOut) -> @location(0) vec4<f32> {
         shadow_texture,
         shadow_sampler,
         clamped,
-        input.shadow.z - 0.0025,
+        input.shadow.z - 0.001,
     );
     let inside = step(0.0, shadow_uv.x) * step(shadow_uv.x, 1.0)
         * step(0.0, shadow_uv.y) * step(shadow_uv.y, 1.0)
@@ -216,14 +216,16 @@ fn model_bytes(model: Mat4, color: [f32; 4], textured: bool) -> Vec<u8> {
 fn light_matrix(camera: &CameraUniform) -> Mat4 {
     let direction = Vec3::new(camera.light[0], camera.light[1], camera.light[2]).normalize();
     let eye = camera.light_position;
-    let target = eye - direction * 10.0;
+    // The shadow frustum stays anchored on the scene while the light moves.
+    // Otherwise its bounds slide with the light and shadows jump or clip.
+    let target = Vec3::ZERO;
     let up = if direction.y.abs() > 0.95 {
         Vec3::new(0.0, 0.0, 1.0)
     } else {
         Vec3::UP
     };
     let view = Mat4::look_at(eye, target, up);
-    let projection = Mat4::orthographic(-10.0, 10.0, -10.0, 10.0, 0.1, 40.0);
+    let projection = Mat4::orthographic(-12.0, 12.0, -12.0, 12.0, 0.1, 60.0);
     projection * view
 }
 

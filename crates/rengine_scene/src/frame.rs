@@ -19,7 +19,14 @@ pub fn collect_frame(world: &World, aspect: f32) -> Frame {
 
     let (light, light_position) = match world.query_two::<Transform3D, Light3D>().next() {
         Some((_, transform, value)) => {
-            let direction = value.direction.normalize();
+            // Direction follows the light's actual position relative to the
+            // scene centre, so shading and shadows stay in sync when it moves.
+            let from_position = transform.translation.normalize();
+            let direction = if from_position.length() > 0.001 {
+                from_position
+            } else {
+                value.direction.normalize()
+            };
             (
                 [direction.x, direction.y, direction.z, value.intensity],
                 transform.translation,
