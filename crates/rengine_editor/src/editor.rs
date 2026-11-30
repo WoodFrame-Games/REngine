@@ -29,6 +29,23 @@ enum BottomTab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GizmoMode {
+    Move,
+    Rotate,
+    Scale,
+}
+
+impl GizmoMode {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Move => "Move",
+            Self::Rotate => "Rotate",
+            Self::Scale => "Scale",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum AssetKind {
     Scene,
     Folder,
@@ -57,12 +74,23 @@ impl GizmoAxis {
             Self::Z => egui::Color32::from_rgb(100, 150, 240),
         }
     }
+
+    fn index(self) -> usize {
+        match self {
+            Self::X => 0,
+            Self::Y => 1,
+            Self::Z => 2,
+        }
+    }
 }
 
 #[derive(Debug)]
 struct GizmoDrag {
     axis: GizmoAxis,
+    mode: GizmoMode,
     start_translation: Vec3,
+    start_rotation: Quat,
+    start_scale: Vec3,
     screen_direction: egui::Vec2,
     start_cursor: egui::Pos2,
 }
@@ -131,6 +159,8 @@ pub struct Editor {
     bottom_tab: BottomTab,
     context_target: Option<Entity>,
     pending_right_click: Option<(f32, f32)>,
+    gizmo_mode: GizmoMode,
+    rename_target: Option<Entity>,
     project_selected: PathBuf,
 }
 
@@ -211,6 +241,8 @@ impl Editor {
             bottom_tab: BottomTab::Project,
             context_target: None,
             pending_right_click: None,
+            gizmo_mode: GizmoMode::Move,
+            rename_target: None,
             project_selected: project_dir.clone(),
             project_dir,
         };
@@ -249,6 +281,9 @@ impl Editor {
                     PhysicalKey::Code(KeyCode::ArrowLeft) => self.move_x -= value,
                     PhysicalKey::Code(KeyCode::ArrowUp) => self.move_z += value,
                     PhysicalKey::Code(KeyCode::ArrowDown) => self.move_z -= value,
+                    PhysicalKey::Code(KeyCode::Digit1) => self.gizmo_mode = GizmoMode::Move,
+                    PhysicalKey::Code(KeyCode::Digit2) => self.gizmo_mode = GizmoMode::Rotate,
+                    PhysicalKey::Code(KeyCode::Digit3) => self.gizmo_mode = GizmoMode::Scale,
                     PhysicalKey::Code(KeyCode::ShiftLeft)
                     | PhysicalKey::Code(KeyCode::ShiftRight) => {
                         self.shift_held = key.state == ElementState::Pressed
@@ -341,11 +376,31 @@ impl Editor {
                         / drag.screen_direction.length_sq().max(1e-6);
                     // `screen_direction` spans exactly one world unit, so the
                     // normalized projection is already in world units.
-                    let translation = drag.start_translation + drag.axis.vector() * amount;
+                    let mode = drag.mode;
+                    let axis = drag.axis;
+                    let start_translation = drag.start_translation;
+                    let start_rotation = drag.start_rotation;
+                    let start_scale = drag.start_scale;
                     if let Some(entity) = self.selected {
                         if let Some(transform) = self.app.world_mut().get_mut::<Transform3D>(entity)
                         {
-                            transform.translation = translation;
+                            match mode {
+                                GizmoMode::Move => {
+                                    transform.translation =
+                                        start_translation + axis.vector() * amount;
+                                }
+                                GizmoMode::Rotate => {
+                                    let turn = Quat::from_axis_angle(axis.vector(), amount * 3.0);
+                                    transform.rotation = turn * start_rotation;
+                                }
+                                GizmoMode::Scale => {
+                                    let factor = (1.0 + amount).max(0.05);
+                                    let mut scale = start_scale;
+                                    let values = [&mut scale.x, &mut scale.y, &mut scale.z];
+                                    *values[axis.index()] *= factor;
+                                    transform.scale = scale;
+                                }
+                            }
                         }
                     }
                 }
@@ -391,7 +446,10 @@ impl Editor {
         }
         Some(GizmoDrag {
             axis,
+            mode: self.gizmo_mode,
             start_translation: transform.translation,
+            start_rotation: transform.rotation,
+            start_scale: transform.scale,
             screen_direction: direction,
             start_cursor: point,
         })
@@ -490,6 +548,15 @@ impl Editor {
                 {
                     let world = self.app.world_mut();
                     self.history.redo(world);
+                }
+                ui.separator();
+                for mode in [GizmoMode::Move, GizmoMode::Rotate, GizmoMode::Scale] {
+                    if ui
+                        .selectable_label(self.gizmo_mode == mode, mode.name())
+                        .clicked()
+                    {
+                        self.gizmo_mode = mode;
+                    }
                 }
                 ui.separator();
                 let save = ui.button("Save").clicked()
@@ -605,6 +672,26 @@ impl Editor {
                     self.log.push(format!("spawned entity #{}", entity.index()));
                 }
                 ui.separator();
+                let hierarchy_background = ui.interact(
+                    ui.available_rect_before_wrap(),
+                    ui.id().with("hierarchy_bg"),
+                    egui::Sense::click(),
+                );
+                hierarchy_background.context_menu(|ui| {
+                    if ui.button("Create Entity").clicked() {
+                        let before = self.app.world().clone();
+                        let entity = self.app.world_mut().spawn();
+                        self.app.world_mut().insert(entity, Name::default()).ok();
+                        self.app
+                            .world_mut()
+                            .insert(entity, Transform3D::default())
+                            .ok();
+                        self.selected = Some(entity);
+                        self.history.checkpoint(&before);
+                        ui.close_menu();
+                    }
+                });
+
                 let entities = self.app.world().entities();
                 for entity in entities {
                     let name = self
@@ -614,12 +701,29 @@ impl Editor {
                         .map(|name| name.0.clone())
                         .unwrap_or_else(|| format!("Entity {}", entity.index()));
                     let label = format!("{}  #{}", name, entity.index());
-                    if ui
-                        .selectable_label(self.selected == Some(entity), label)
-                        .clicked()
-                    {
+                    let response = ui.selectable_label(self.selected == Some(entity), label);
+                    if response.clicked() {
                         self.selected = Some(entity);
                     }
+                    response.context_menu(|ui| {
+                        ui.label(name.clone());
+                        ui.separator();
+                        if ui.button("Rename").clicked() {
+                            let target = entity;
+                            self.rename_target = Some(target);
+                            self.new_asset_name = name.clone();
+                            ui.close_menu();
+                        }
+                        if ui.button("Duplicate").clicked() {
+                            self.duplicate_entity(entity);
+                            ui.close_menu();
+                        }
+                        if ui.button("Delete Entity").clicked() {
+                            self.delete_selected(entity);
+                            self.context_target = None;
+                            ui.close_menu();
+                        }
+                    });
                 }
             });
 
@@ -791,11 +895,40 @@ impl Editor {
                                         camera,
                                         rect,
                                     ) {
-                                        painter.line_segment(
-                                            [center, tip],
-                                            egui::Stroke::new(2.5, axis.color()),
-                                        );
-                                        painter.circle_filled(tip, 5.0, axis.color());
+                                        match self.gizmo_mode {
+                                            GizmoMode::Move => {
+                                                painter.line_segment(
+                                                    [center, tip],
+                                                    egui::Stroke::new(2.5, axis.color()),
+                                                );
+                                                painter.circle_filled(tip, 5.0, axis.color());
+                                            }
+                                            GizmoMode::Rotate => {
+                                                painter.line_segment(
+                                                    [center, tip],
+                                                    egui::Stroke::new(1.0, axis.color()),
+                                                );
+                                                painter.circle_stroke(
+                                                    center,
+                                                    (tip - center).length().max(8.0),
+                                                    egui::Stroke::new(2.0, axis.color()),
+                                                );
+                                            }
+                                            GizmoMode::Scale => {
+                                                painter.line_segment(
+                                                    [center, tip],
+                                                    egui::Stroke::new(2.0, axis.color()),
+                                                );
+                                                painter.rect_filled(
+                                                    egui::Rect::from_center_size(
+                                                        tip,
+                                                        egui::vec2(9.0, 9.0),
+                                                    ),
+                                                    0.0,
+                                                    axis.color(),
+                                                );
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -803,6 +936,32 @@ impl Editor {
                     }
                 }
             });
+
+        if let Some(entity) = self.rename_target {
+            let mut close = false;
+            let mut apply = false;
+            egui::Window::new("Rename Entity")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.text_edit_singleline(&mut self.new_asset_name);
+                    ui.horizontal(|ui| {
+                        apply = ui.button("Rename").clicked();
+                        close = ui.button("Cancel").clicked();
+                    });
+                });
+            if apply {
+                if let Some(name) = self.app.world_mut().get_mut::<Name>(entity) {
+                    name.0 = self.new_asset_name.clone();
+                }
+                close = true;
+            }
+            if close {
+                self.new_asset_name.clear();
+                self.rename_target = None;
+            }
+        }
 
         if let Some((kind, directory)) = self.new_asset_dialog.clone() {
             let mut close = false;
@@ -1127,6 +1286,49 @@ impl Editor {
             }
             Err(error) => self.log.push(format!("model load failed: {error}")),
         }
+    }
+
+    fn duplicate_entity(&mut self, source: Entity) {
+        let before = self.app.world().clone();
+        let world = self.app.world();
+        let name = world.get::<Name>(source).cloned().unwrap_or_default();
+        let transform = world.get::<Transform3D>(source).copied();
+        let mesh = world.get::<MeshRenderer>(source).cloned();
+        let rotator = world.get::<Rotator>(source).copied();
+        let velocity = world.get::<Velocity>(source).copied();
+        let camera = world.get::<Camera3D>(source).copied();
+        let light = world.get::<Light3D>(source).copied();
+
+        let entity = self.app.world_mut().spawn();
+        let target = self.app.world_mut();
+        target.insert(entity, Name(format!("{} copy", name.0))).ok();
+        if let Some(value) = transform {
+            target.insert(entity, value).ok();
+        }
+        if let Some(value) = mesh {
+            target.insert(entity, value).ok();
+        }
+        if let Some(value) = rotator {
+            target.insert(entity, value).ok();
+        }
+        if let Some(value) = velocity {
+            target.insert(entity, value).ok();
+        }
+        if let Some(value) = camera {
+            target.insert(entity, value).ok();
+        }
+        if let Some(value) = light {
+            target.insert(entity, value).ok();
+        }
+
+        self.selected = Some(entity);
+        if self.history.can_undo() {
+            self.history.checkpoint(&before);
+        } else {
+            self.history.reset(&before);
+        }
+        self.log
+            .push(format!("duplicated entity #{}", source.index()));
     }
 
     fn create_scene(&mut self, dir: &Path, name: String) {
