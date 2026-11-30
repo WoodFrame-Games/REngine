@@ -397,6 +397,11 @@ impl Renderer {
         &self.config
     }
 
+    /// Half extents of an uploaded mesh, used for picking in editors.
+    pub fn mesh_half_extents(&self, mesh: usize) -> Option<[f32; 3]> {
+        self.meshes.get(mesh).map(|mesh| mesh.half_extents)
+    }
+
     pub fn depth_view(&self) -> &wgpu::TextureView {
         &self.depth_view
     }
@@ -459,6 +464,7 @@ impl Renderer {
             vertex_buffer,
             index_buffer,
             index_count: mesh.indices.len() as u32,
+            half_extents: GpuMesh::half_extents(&mesh.vertices),
         });
         handle
     }

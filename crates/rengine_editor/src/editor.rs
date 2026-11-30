@@ -50,8 +50,7 @@ struct GizmoDrag {
     axis: GizmoAxis,
     start_translation: Vec3,
     screen_direction: egui::Vec2,
-    world_per_pixel: f32,
-    last_cursor: egui::Pos2,
+    start_cursor: egui::Pos2,
 }
 
 #[derive(Debug)]
@@ -299,18 +298,18 @@ impl Editor {
             WindowEvent::CursorMoved { position, .. } => {
                 let point = egui::pos2(position.x as f32 / scale, position.y as f32 / scale);
                 if let Some(drag) = self.gizmo_drag.as_mut() {
-                    let delta = point - drag.last_cursor;
+                    let delta = point - drag.start_cursor;
                     let amount = delta.dot(drag.screen_direction)
                         / drag.screen_direction.length_sq().max(1e-6);
-                    let translation = drag.start_translation
-                        + drag.axis.vector() * (amount * drag.world_per_pixel);
+                    // `screen_direction` spans exactly one world unit, so the
+                    // normalized projection is already in world units.
+                    let translation = drag.start_translation + drag.axis.vector() * amount;
                     if let Some(entity) = self.selected {
                         if let Some(transform) = self.app.world_mut().get_mut::<Transform3D>(entity)
                         {
                             transform.translation = translation;
                         }
                     }
-                    drag.last_cursor = point;
                 }
             }
             WindowEvent::Focused(false) => self.gizmo_drag = None,
@@ -330,9 +329,9 @@ impl Editor {
         let rect = self.game_view_rect;
         let (center, _) = project_world(transform.translation, &camera_transform, &camera, rect)?;
 
-        let mut best: Option<(f32, GizmoAxis, egui::Vec2, f32)> = None;
+        let mut best: Option<(f32, GizmoAxis, egui::Vec2)> = None;
         for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
-            let (tip, depth) = project_world(
+            let (tip, _) = project_world(
                 transform.translation + axis.vector(),
                 &camera_transform,
                 &camera,
@@ -340,14 +339,12 @@ impl Editor {
             )?;
             let direction = tip - center;
             let distance = distance_to_segment(point, center, tip);
-            if distance < 14.0 && best.is_none_or(|(current, _, _, _)| distance < current) {
-                let world_per_pixel =
-                    2.0 * depth * (camera.fov_y * 0.5).tan() / rect.height().max(1.0);
-                best = Some((distance, axis, direction, world_per_pixel));
+            if distance < 14.0 && best.is_none_or(|(current, _, _)| distance < current) {
+                best = Some((distance, axis, direction));
             }
         }
 
-        let (_, axis, direction, world_per_pixel) = best?;
+        let (_, axis, direction) = best?;
         let before = self.app.world().clone();
         if self.history.can_undo() {
             self.history.checkpoint(&before);
@@ -358,8 +355,7 @@ impl Editor {
             axis,
             start_translation: transform.translation,
             screen_direction: direction,
-            world_per_pixel,
-            last_cursor: point,
+            start_cursor: point,
         })
     }
 
@@ -757,7 +753,7 @@ impl Editor {
             physical_point.0 / scale_factor,
             physical_point.1 / scale_factor,
         );
-        let hit = pick_object(self.app.world(), self.game_view_rect, point);
+        let hit = pick_object(self.app.world(), &self.renderer, self.game_view_rect, point);
         self.selected = hit;
         if let Some(entity) = hit {
             let name = self
@@ -939,6 +935,7 @@ fn distance_to_segment(point: egui::Pos2, start: egui::Pos2, end: egui::Pos2) ->
 /// Cast a ray through a point in the Game view and select the nearest mesh.
 fn pick_object(
     world: &rengine::prelude::World,
+    renderer: &Renderer,
     rect: egui::Rect,
     point: egui::Pos2,
 ) -> Option<Entity> {
@@ -961,11 +958,14 @@ fn pick_object(
     let origin = camera_transform.translation;
 
     let mut best: Option<(f32, Entity)> = None;
-    for (entity, transform, _) in world.query_two::<Transform3D, MeshRenderer>() {
+    for (entity, transform, mesh_renderer) in world.query_two::<Transform3D, MeshRenderer>() {
+        let extents = renderer
+            .mesh_half_extents(mesh_renderer.mesh)
+            .unwrap_or([0.5, 0.5, 0.5]);
         let half = Vec3::new(
-            transform.scale.x * 0.5,
-            transform.scale.y * 0.5,
-            transform.scale.z * 0.5,
+            transform.scale.x * extents[0],
+            (transform.scale.y * extents[1]).max(0.02),
+            transform.scale.z * extents[2],
         );
         if let Some(distance) = ray_hits_box(origin, direction, transform.translation, half) {
             if best.is_none_or(|(current, _)| distance < current) {
