@@ -7,7 +7,8 @@ use rengine::prelude::{
     collect_frame, demo_scene, load_scene, save_scene, App, Camera3D, Entity, Light3D, Mesh,
     MeshRenderer, Name, Quat, Renderer, Rotator, Transform3D, Vec3, Velocity, World,
 };
-use std::path::PathBuf;
+use rengine_asset::{load_gltf, load_image};
+use std::path::{Path, PathBuf};
 use std::time::Instant;
 use wgpu::SurfaceError;
 use winit::event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent};
@@ -109,6 +110,7 @@ pub struct Editor {
     shift_held: bool,
     object_moving: bool,
     gizmo_drag: Option<GizmoDrag>,
+    import_path: String,
 }
 
 impl Editor {
@@ -181,6 +183,7 @@ impl Editor {
             shift_held: false,
             object_moving: false,
             gizmo_drag: None,
+            import_path: String::new(),
         };
         editor.history.reset(editor.app.world());
         editor.log.push(format!(
@@ -535,6 +538,18 @@ impl Editor {
                         });
                 }
 
+                ui.separator();
+                ui.label("Import asset");
+                ui.text_edit_singleline(&mut self.import_path);
+                ui.horizontal(|ui| {
+                    if ui.button("Texture").clicked() {
+                        self.import_texture();
+                    }
+                    if ui.button("Model").clicked() {
+                        self.import_model();
+                    }
+                });
+
                 ui.menu_button("Add Component", |ui| {
                     let components: Vec<_> = self.registry.iter().collect();
                     for (type_id, name) in components {
@@ -666,6 +681,7 @@ impl Editor {
 
         let scene = collect_frame(self.app.world(), width as f32 / height as f32);
         self.renderer.set_camera(scene.camera);
+        self.renderer.render_shadow(&scene.draws);
 
         let device = self.renderer.device();
         let queue = self.renderer.queue();
@@ -834,6 +850,123 @@ impl Editor {
         }
     }
 
+    fn asset_path(&self, path: &Path) -> String {
+        path.strip_prefix(&self.project_dir)
+            .unwrap_or(path)
+            .to_string_lossy()
+            .to_string()
+    }
+
+    fn resolve_asset(&self, path: &str) -> PathBuf {
+        let candidate = PathBuf::from(path);
+        if candidate.is_absolute() {
+            candidate
+        } else {
+            self.project_dir.join(candidate)
+        }
+    }
+
+    fn import_texture(&mut self) {
+        let path = PathBuf::from(self.import_path.trim());
+        let Some(entity) = self.selected else {
+            self.log.push("select an entity first".to_string());
+            return;
+        };
+        match load_image(&path) {
+            Ok(image) => match image.handle(&mut self.renderer) {
+                Ok(handle) => {
+                    let stored = self.asset_path(&path);
+                    if let Some(mesh) = self.app.world_mut().get_mut::<MeshRenderer>(entity) {
+                        mesh.texture = handle;
+                        mesh.texture_path = Some(stored);
+                    }
+                    self.log
+                        .push(format!("texture applied to entity #{}", entity.index()));
+                }
+                Err(error) => self.log.push(format!("texture upload failed: {error}")),
+            },
+            Err(error) => self.log.push(format!("texture load failed: {error}")),
+        }
+    }
+
+    fn import_model(&mut self) {
+        let path = PathBuf::from(self.import_path.trim());
+        match load_gltf(&path) {
+            Ok(loaded) => {
+                let stored = self.asset_path(&path);
+                for part in loaded {
+                    let texture = part
+                        .texture
+                        .as_ref()
+                        .and_then(|image| image.handle(&mut self.renderer).ok());
+                    let mesh = self.renderer.upload_mesh(&part.mesh);
+                    let entity = self.app.world_mut().spawn();
+                    self.app
+                        .world_mut()
+                        .insert(entity, Name(part.name.clone()))
+                        .ok();
+                    self.app
+                        .world_mut()
+                        .insert(entity, Transform3D::default())
+                        .ok();
+                    let mut renderer =
+                        MeshRenderer::new(mesh, [1.0, 1.0, 1.0, 1.0]).with_model(stored.clone());
+                    if let Some(texture) = texture {
+                        renderer = renderer.with_texture(texture);
+                    } else if let Some(image) = part.texture.as_ref() {
+                        if let Ok(handle) = image.handle(&mut self.renderer) {
+                            renderer = renderer.with_texture(handle);
+                        }
+                    }
+                    self.app.world_mut().insert(entity, renderer).ok();
+                }
+                self.log.push(format!("model loaded: {}", path.display()));
+            }
+            Err(error) => self.log.push(format!("model load failed: {error}")),
+        }
+    }
+
+    fn reimport_assets(&mut self) {
+        let entities = self.app.world().entities();
+        for entity in entities {
+            let paths = self
+                .app
+                .world()
+                .get::<MeshRenderer>(entity)
+                .map(|renderer| (renderer.texture_path.clone(), renderer.model.clone()));
+            let Some((texture_path, model_path)) = paths else {
+                continue;
+            };
+            if let Some(path) = texture_path {
+                if let Ok(image) = load_image(&self.resolve_asset(&path)) {
+                    if let Ok(handle) = image.handle(&mut self.renderer) {
+                        if let Some(renderer) = self.app.world_mut().get_mut::<MeshRenderer>(entity)
+                        {
+                            renderer.texture = handle;
+                        }
+                    }
+                }
+            }
+            if let Some(path) = model_path {
+                if let Ok(parts) = load_gltf(&self.resolve_asset(&path)) {
+                    for part in parts {
+                        let texture = part
+                            .texture
+                            .as_ref()
+                            .and_then(|image| image.handle(&mut self.renderer).ok())
+                            .unwrap_or(0);
+                        let mesh = self.renderer.upload_mesh(&part.mesh);
+                        if let Some(renderer) = self.app.world_mut().get_mut::<MeshRenderer>(entity)
+                        {
+                            renderer.mesh = mesh;
+                            renderer.texture = texture;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn save_scene(&mut self) {
         match save_scene(self.app.world(), &self.scene_path) {
             Ok(()) => self
@@ -847,6 +980,7 @@ impl Editor {
         match load_scene(&self.scene_path) {
             Ok(world) => {
                 *self.app.world_mut() = world;
+                self.reimport_assets();
                 self.selected = None;
                 self.history.reset(self.app.world());
                 self.log

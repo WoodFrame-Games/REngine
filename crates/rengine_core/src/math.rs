@@ -244,6 +244,21 @@ impl Mat4 {
         )
     }
 
+    /// Orthographic projection with WebGPU depth range 0..1.
+    pub fn orthographic(left: f32, right: f32, bottom: f32, top: f32, near: f32, far: f32) -> Self {
+        Self::from_cols(
+            [2.0 / (right - left), 0.0, 0.0, 0.0],
+            [0.0, 2.0 / (top - bottom), 0.0, 0.0],
+            [0.0, 0.0, 1.0 / (near - far), 0.0],
+            [
+                -(right + left) / (right - left),
+                -(top + bottom) / (top - bottom),
+                near / (near - far),
+                1.0,
+            ],
+        )
+    }
+
     pub fn look_at(eye: Vec3, center: Vec3, up: Vec3) -> Self {
         let f = (center - eye).normalize();
         let s = f.cross(up).normalize();

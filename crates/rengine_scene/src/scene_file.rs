@@ -45,6 +45,9 @@ pub struct MeshData {
     /// Handle returned by `Renderer::upload_mesh` in the loader's upload order.
     pub mesh: usize,
     pub color: [f32; 4],
+    pub texture: usize,
+    pub texture_path: Option<String>,
+    pub model: Option<String>,
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -190,6 +193,9 @@ pub fn save_scene(world: &World, path: &Path) -> Result<(), SceneError> {
             mesh: world.get::<MeshRenderer>(entity).map(|m| MeshData {
                 mesh: m.mesh,
                 color: m.color,
+                texture: m.texture,
+                texture_path: m.texture_path.clone(),
+                model: m.model.clone(),
             }),
             light: world.get::<Light3D>(entity).map(|l| LightData {
                 direction: l.direction.to_array(),
@@ -252,9 +258,14 @@ pub fn load_scene(path: &Path) -> Result<World, SceneError> {
                 .ok();
         }
         if let Some(m) = data.mesh {
-            world
-                .insert(entity, MeshRenderer::new(m.mesh, m.color))
-                .ok();
+            let mut renderer = MeshRenderer::new(m.mesh, m.color).with_texture(m.texture);
+            if let Some(path) = m.texture_path.filter(|path| !path.is_empty()) {
+                renderer = renderer.with_texture_path(path);
+            }
+            if let Some(path) = m.model.filter(|path| !path.is_empty()) {
+                renderer = renderer.with_model(path);
+            }
+            world.insert(entity, renderer).ok();
         }
         if let Some(l) = data.light {
             world

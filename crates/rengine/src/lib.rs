@@ -1,6 +1,8 @@
 //! REngine facade. `use rengine::prelude::*` is the intended entry point.
 
 pub use rengine_app as app;
+#[cfg(feature = "asset")]
+pub use rengine_asset as asset;
 pub use rengine_core as core;
 pub use rengine_ecs as ecs;
 #[cfg(feature = "render")]

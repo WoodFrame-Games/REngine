@@ -56,11 +56,7 @@ fn main() {
                         position: eye,
                         light: [-0.4, 1.0, 0.6, 0.85],
                     },
-                    draws: vec![Draw {
-                        mesh: cube,
-                        model,
-                        color: [0.25, 0.55, 1.0, 1.0],
-                    }],
+                    draws: vec![Draw::new(cube, model, [0.25, 0.55, 1.0, 1.0])],
                 });
             }
             _ => {}

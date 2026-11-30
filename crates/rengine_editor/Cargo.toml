@@ -11,7 +11,8 @@ name = "rengine_editor"
 path = "src/main.rs"
 
 [dependencies]
-rengine = { workspace = true, features = ["scene"] }
+rengine = { workspace = true, features = ["scene", "asset"] }
+rengine_asset.workspace = true
 egui.workspace = true
 egui-winit.workspace = true
 egui-wgpu.workspace = true

@@ -1,0 +1,11 @@
+[package]
+name = "rengine_asset"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+
+[dependencies]
+rengine_render.workspace = true
+image.workspace = true
+gltf.workspace = true

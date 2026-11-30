@@ -8,6 +8,7 @@ members = [
     "crates/rengine",
     "crates/rengine_editor",
     "crates/rengine_scene",
+    "crates/rengine_asset",
     "crates/rengine_cli",
     "crates/rengine_launcher",
     "examples/hello_window",
@@ -26,6 +27,7 @@ rengine_ecs = { path = "crates/rengine_ecs" }
 rengine_app = { path = "crates/rengine_app" }
 rengine_render = { path = "crates/rengine_render" }
 rengine_scene = { path = "crates/rengine_scene" }
+rengine_asset = { path = "crates/rengine_asset" }
 rengine = { path = "crates/rengine" }
 # Pinned for the prototype: wgpu 0.20 + winit 0.29 is a stable, documented pairing.
 # Re-evaluate at milestone M1 against the then-current releases.
@@ -38,6 +40,8 @@ egui-wgpu = "0.28.1"
 eframe = "0.28.1"
 serde = { version = "1", features = ["derive"] }
 ron = "0.8"
+image = "0.25"
+gltf = "1.4"
 
 [profile.dev]
 opt-level = 1

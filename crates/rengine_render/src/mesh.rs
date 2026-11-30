@@ -1,15 +1,20 @@
-//! CPU mesh data and its GPU counterpart. Vertex layout: position + normal.
+//! CPU mesh data and its GPU counterpart. Vertex: position + normal + UV.
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
     pub position: [f32; 3],
     pub normal: [f32; 3],
+    pub uv: [f32; 2],
 }
 
 impl Vertex {
-    pub const fn new(position: [f32; 3], normal: [f32; 3]) -> Self {
-        Self { position, normal }
+    pub const fn new(position: [f32; 3], normal: [f32; 3], uv: [f32; 2]) -> Self {
+        Self {
+            position,
+            normal,
+            uv,
+        }
     }
 }
 
@@ -17,12 +22,21 @@ impl Vertex {
 pub struct Mesh {
     pub vertices: Vec<Vertex>,
     pub indices: Vec<u32>,
+    pub name: String,
 }
 
 impl Mesh {
-    /// Unit cube centered at origin, flat normals, counter-clockwise winding.
+    pub fn new(vertices: Vec<Vertex>, indices: Vec<u32>, name: impl Into<String>) -> Self {
+        Self {
+            vertices,
+            indices,
+            name: name.into(),
+        }
+    }
+
+    /// Unit cube centered at origin, flat normals, UV per face.
     pub fn cube() -> Self {
-        let n = [
+        let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
             (
                 [0.0, 0.0, 1.0],
                 [
@@ -78,30 +92,32 @@ impl Mesh {
                 ],
             ),
         ];
+        let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
         let mut vertices = Vec::with_capacity(24);
         let mut indices = Vec::with_capacity(36);
-        for (normal, face) in n {
+        for (normal, face) in faces {
             let base = vertices.len() as u32;
-            for position in face {
-                vertices.push(Vertex::new(position, normal));
+            for (position, uv) in face.into_iter().zip(uvs) {
+                vertices.push(Vertex::new(position, normal, uv));
             }
             indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
         }
-        Self { vertices, indices }
+        Self::new(vertices, indices, "cube")
     }
 
     /// Ground plane of size `size` on XZ, normal +Y.
     pub fn plane(size: f32) -> Self {
         let h = size * 0.5;
-        Self {
-            vertices: vec![
-                Vertex::new([-h, 0.0, h], [0.0, 1.0, 0.0]),
-                Vertex::new([h, 0.0, h], [0.0, 1.0, 0.0]),
-                Vertex::new([h, 0.0, -h], [0.0, 1.0, 0.0]),
-                Vertex::new([-h, 0.0, -h], [0.0, 1.0, 0.0]),
+        Self::new(
+            vec![
+                Vertex::new([-h, 0.0, h], [0.0, 1.0, 0.0], [0.0, 0.0]),
+                Vertex::new([h, 0.0, h], [0.0, 1.0, 0.0], [1.0, 0.0]),
+                Vertex::new([h, 0.0, -h], [0.0, 1.0, 0.0], [1.0, 1.0]),
+                Vertex::new([-h, 0.0, -h], [0.0, 1.0, 0.0], [0.0, 1.0]),
             ],
-            indices: vec![0, 1, 2, 0, 2, 3],
-        }
+            vec![0, 1, 2, 0, 2, 3],
+            "plane",
+        )
     }
 }
 
@@ -109,8 +125,8 @@ pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,
     pub index_count: u32,
-    /// Half extents of the source mesh, used for editor picking.
     pub half_extents: [f32; 3],
+    pub name: String,
 }
 
 impl GpuMesh {

@@ -87,16 +87,43 @@ impl Default for Camera3D {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct MeshRenderer {
     /// Handle returned by `Renderer::upload_mesh`.
     pub mesh: usize,
     pub color: [f32; 4],
+    /// Texture handle; 0 is the built-in white texture.
+    pub texture: usize,
+    /// Source model file, kept for re-import on scene load.
+    pub model: Option<String>,
+    /// Source texture file, kept for re-import on scene load.
+    pub texture_path: Option<String>,
 }
 
 impl MeshRenderer {
     pub fn new(mesh: usize, color: [f32; 4]) -> Self {
-        Self { mesh, color }
+        Self {
+            mesh,
+            color,
+            texture: 0,
+            model: None,
+            texture_path: None,
+        }
+    }
+
+    pub fn with_texture(mut self, texture: usize) -> Self {
+        self.texture = texture;
+        self
+    }
+
+    pub fn with_texture_path(mut self, path: impl Into<String>) -> Self {
+        self.texture_path = Some(path.into());
+        self
+    }
+
+    pub fn with_model(mut self, path: impl Into<String>) -> Self {
+        self.model = Some(path.into());
+        self
     }
 }
 

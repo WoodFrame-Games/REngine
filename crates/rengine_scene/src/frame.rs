@@ -27,10 +27,9 @@ pub fn collect_frame(world: &World, aspect: f32) -> Frame {
 
     let draws = world
         .query_two::<Transform3D, MeshRenderer>()
-        .map(|(_, transform, renderer)| Draw {
-            mesh: renderer.mesh,
-            model: transform.matrix(),
-            color: renderer.color,
+        .map(|(_, transform, renderer)| {
+            Draw::new(renderer.mesh, transform.matrix(), renderer.color)
+                .with_texture(renderer.texture)
         })
         .collect();
 
