@@ -4,8 +4,8 @@ use crate::history::History;
 use crate::registry::ComponentRegistry;
 use egui::epaint::textures::TexturesDelta;
 use rengine::prelude::{
-    collect_frame, demo_scene, load_scene, save_scene, App, Camera3D, Entity, Light3D, Mesh,
-    MeshRenderer, Name, Quat, Renderer, Rotator, Transform3D, Vec3, Velocity, World,
+    collect_frame, demo_scene, load_scene, save_scene, App, Camera3D, Draw, Entity, Light3D, Mat4,
+    Mesh, MeshRenderer, Name, Quat, Renderer, Rotator, Transform3D, Vec3, Velocity, World,
 };
 use rengine_asset::{load_gltf, load_image};
 use std::fs;
@@ -67,14 +67,6 @@ impl GizmoAxis {
         }
     }
 
-    fn color(self) -> egui::Color32 {
-        match self {
-            Self::X => egui::Color32::from_rgb(230, 90, 90),
-            Self::Y => egui::Color32::from_rgb(110, 210, 110),
-            Self::Z => egui::Color32::from_rgb(100, 150, 240),
-        }
-    }
-
     fn index(self) -> usize {
         match self {
             Self::X => 0,
@@ -91,6 +83,7 @@ struct GizmoDrag {
     start_translation: Vec3,
     start_rotation: Quat,
     start_scale: Vec3,
+    gizmo_scale: f32,
     screen_direction: egui::Vec2,
     start_cursor: egui::Pos2,
 }
@@ -381,13 +374,14 @@ impl Editor {
                     let start_translation = drag.start_translation;
                     let start_rotation = drag.start_rotation;
                     let start_scale = drag.start_scale;
+                    let gizmo_scale = drag.gizmo_scale;
                     if let Some(entity) = self.selected {
                         if let Some(transform) = self.app.world_mut().get_mut::<Transform3D>(entity)
                         {
                             match mode {
                                 GizmoMode::Move => {
                                     transform.translation =
-                                        start_translation + axis.vector() * amount;
+                                        start_translation + axis.vector() * (amount * gizmo_scale);
                                 }
                                 GizmoMode::Rotate => {
                                     let turn = Quat::from_axis_angle(axis.vector(), amount * 3.0);
@@ -421,11 +415,13 @@ impl Editor {
         };
         let rect = self.game_view_rect;
         let (center, _) = project_world(transform.translation, &camera_transform, &camera, rect)?;
+        let distance = (transform.translation - camera_transform.translation).length();
+        let gizmo_scale = (distance * 0.12).clamp(0.3, 3.0);
 
         let mut best: Option<(f32, GizmoAxis, egui::Vec2)> = None;
         for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
             let (tip, _) = project_world(
-                transform.translation + axis.vector(),
+                transform.translation + axis.vector() * gizmo_scale,
                 &camera_transform,
                 &camera,
                 rect,
@@ -450,6 +446,7 @@ impl Editor {
             start_translation: transform.translation,
             start_rotation: transform.rotation,
             start_scale: transform.scale,
+            gizmo_scale,
             screen_direction: direction,
             start_cursor: point,
         })
@@ -881,59 +878,6 @@ impl Editor {
                             );
                         }
                     }
-
-                    // Selection gizmo axes.
-                    if let Some(entity) = self.selected {
-                        if let Some(transform) = world.get::<Transform3D>(entity) {
-                            if let Some((center, _)) =
-                                project_world(transform.translation, camera_transform, camera, rect)
-                            {
-                                for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
-                                    if let Some((tip, _)) = project_world(
-                                        transform.translation + axis.vector(),
-                                        camera_transform,
-                                        camera,
-                                        rect,
-                                    ) {
-                                        match self.gizmo_mode {
-                                            GizmoMode::Move => {
-                                                painter.line_segment(
-                                                    [center, tip],
-                                                    egui::Stroke::new(2.5, axis.color()),
-                                                );
-                                                painter.circle_filled(tip, 5.0, axis.color());
-                                            }
-                                            GizmoMode::Rotate => {
-                                                painter.line_segment(
-                                                    [center, tip],
-                                                    egui::Stroke::new(1.0, axis.color()),
-                                                );
-                                                painter.circle_stroke(
-                                                    center,
-                                                    (tip - center).length().max(8.0),
-                                                    egui::Stroke::new(2.0, axis.color()),
-                                                );
-                                            }
-                                            GizmoMode::Scale => {
-                                                painter.line_segment(
-                                                    [center, tip],
-                                                    egui::Stroke::new(2.0, axis.color()),
-                                                );
-                                                painter.rect_filled(
-                                                    egui::Rect::from_center_size(
-                                                        tip,
-                                                        egui::vec2(9.0, 9.0),
-                                                    ),
-                                                    0.0,
-                                                    axis.color(),
-                                                );
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
                 }
             });
 
@@ -1042,6 +986,32 @@ impl Editor {
         self.renderer.set_camera(scene.camera);
         self.renderer.render_shadow(&scene.draws);
 
+        let mut gizmo_draws = Vec::new();
+        if let Some(entity) = self.selected {
+            if let Some(transform) = self.app.world().get::<Transform3D>(entity) {
+                let distance = (transform.translation - scene.camera.position).length();
+                let scale = (distance * 0.12).clamp(0.3, 3.0);
+                let model = Mat4::translation(
+                    transform.translation.x,
+                    transform.translation.y,
+                    transform.translation.z,
+                ) * Mat4::scaling(scale, scale, scale);
+                let colors = [
+                    [0.90, 0.35, 0.35, 1.0],
+                    [0.45, 0.85, 0.45, 1.0],
+                    [0.40, 0.60, 0.95, 1.0],
+                ];
+                for (axis, color) in colors.iter().enumerate() {
+                    let mesh = match self.gizmo_mode {
+                        GizmoMode::Move => self.renderer.gizmo_arrow(axis),
+                        GizmoMode::Rotate => self.renderer.gizmo_ring(axis),
+                        GizmoMode::Scale => self.renderer.gizmo_scale_handle(axis),
+                    };
+                    gizmo_draws.push(Draw::new(mesh, model, *color));
+                }
+            }
+        }
+
         let device = self.renderer.device();
         let queue = self.renderer.queue();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1088,6 +1058,7 @@ impl Editor {
                 occlusion_query_set: None,
             });
             self.renderer.draw_scene(&mut pass, &scene.draws);
+            self.renderer.draw_gizmo(&mut pass, &gizmo_draws);
         }
 
         // UI pass: loads color, no depth — egui has no depth state.

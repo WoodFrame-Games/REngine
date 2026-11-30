@@ -121,6 +121,182 @@ impl Mesh {
     }
 }
 
+/// Procedural geometry for the editor's 3D transform gizmos.
+pub mod gizmo {
+    use super::{Mesh, Vertex};
+    use rengine_core::Vec3;
+
+    fn basis(axis: usize) -> (Vec3, Vec3, Vec3) {
+        match axis {
+            0 => (
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+            ),
+            1 => (
+                Vec3::new(0.0, 0.0, 1.0),
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+            ),
+            _ => (
+                Vec3::new(1.0, 0.0, 0.0),
+                Vec3::new(0.0, 1.0, 0.0),
+                Vec3::new(0.0, 0.0, 1.0),
+            ),
+        }
+    }
+
+    fn push_triangle(
+        vertices: &mut Vec<Vertex>,
+        indices: &mut Vec<u32>,
+        a: Vec3,
+        b: Vec3,
+        c: Vec3,
+    ) {
+        let base = vertices.len() as u32;
+        let normal = (b - a).cross(c - a).normalize();
+        for point in [a, b, c] {
+            vertices.push(Vertex::new(
+                [point.x, point.y, point.z],
+                [normal.x, normal.y, normal.z],
+                [0.0, 0.0],
+            ));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2]);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cylinder(
+        vertices: &mut Vec<Vertex>,
+        indices: &mut Vec<u32>,
+        u: Vec3,
+        v: Vec3,
+        w: Vec3,
+        from: f32,
+        to: f32,
+        radius: f32,
+        segments: u32,
+    ) {
+        for i in 0..segments {
+            let a = i as f32 / segments as f32 * std::f32::consts::TAU;
+            let b = (i + 1) as f32 / segments as f32 * std::f32::consts::TAU;
+            let ring =
+                |angle: f32, height: f32| w * height + (u * angle.cos() + v * angle.sin()) * radius;
+            let a0 = ring(a, from);
+            let b0 = ring(b, from);
+            let a1 = ring(a, to);
+            let b1 = ring(b, to);
+            push_triangle(vertices, indices, a0, b0, a1);
+            push_triangle(vertices, indices, b0, b1, a1);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn cone(
+        vertices: &mut Vec<Vertex>,
+        indices: &mut Vec<u32>,
+        u: Vec3,
+        v: Vec3,
+        w: Vec3,
+        from: f32,
+        radius: f32,
+        segments: u32,
+    ) {
+        let tip = w * (from + 0.22);
+        for i in 0..segments {
+            let a = i as f32 / segments as f32 * std::f32::consts::TAU;
+            let b = (i + 1) as f32 / segments as f32 * std::f32::consts::TAU;
+            let ring = |angle: f32| w * from + (u * angle.cos() + v * angle.sin()) * radius;
+            push_triangle(vertices, indices, ring(a), ring(b), tip);
+        }
+    }
+
+    fn cube(vertices: &mut Vec<Vertex>, indices: &mut Vec<u32>, center: Vec3, size: f32) {
+        let h = size * 0.5;
+        let corners = [
+            Vec3::new(-h, -h, -h),
+            Vec3::new(h, -h, -h),
+            Vec3::new(h, h, -h),
+            Vec3::new(-h, h, -h),
+            Vec3::new(-h, -h, h),
+            Vec3::new(h, -h, h),
+            Vec3::new(h, h, h),
+            Vec3::new(-h, h, h),
+        ];
+        let faces = [
+            [0, 1, 2, 3],
+            [4, 5, 6, 7],
+            [0, 1, 5, 4],
+            [2, 3, 7, 6],
+            [0, 3, 7, 4],
+            [1, 2, 6, 5],
+        ];
+        for face in faces {
+            let a = center + corners[face[0]];
+            let b = center + corners[face[1]];
+            let c = center + corners[face[2]];
+            let d = center + corners[face[3]];
+            push_triangle(vertices, indices, a, b, c);
+            push_triangle(vertices, indices, a, c, d);
+        }
+    }
+
+    pub fn arrow(axis: usize) -> Mesh {
+        let (u, v, w) = basis(axis);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        cylinder(&mut vertices, &mut indices, u, v, w, 0.0, 0.78, 0.025, 10);
+        cone(&mut vertices, &mut indices, u, v, w, 0.78, 0.075, 12);
+        Mesh::new(vertices, indices, format!("gizmo_arrow_{axis}"))
+    }
+
+    pub fn ring(axis: usize) -> Mesh {
+        let (u, v, w) = basis(axis);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let major = 32u32;
+        let minor = 8u32;
+        let radius = 0.75;
+        let tube = 0.018;
+        for i in 0..major {
+            let theta = i as f32 / major as f32 * std::f32::consts::TAU;
+            let next = (i + 1) as f32 / major as f32 * std::f32::consts::TAU;
+            let point = |angle: f32, phi: f32| {
+                let radial = u * angle.cos() + v * angle.sin();
+                radial * (radius + tube * phi.cos()) + w * (tube * phi.sin())
+            };
+            for j in 0..minor {
+                let phi = j as f32 / minor as f32 * std::f32::consts::TAU;
+                let phi_next = (j + 1) as f32 / minor as f32 * std::f32::consts::TAU;
+                push_triangle(
+                    &mut vertices,
+                    &mut indices,
+                    point(theta, phi),
+                    point(next, phi),
+                    point(theta, phi_next),
+                );
+                push_triangle(
+                    &mut vertices,
+                    &mut indices,
+                    point(next, phi),
+                    point(next, phi_next),
+                    point(theta, phi_next),
+                );
+            }
+        }
+        Mesh::new(vertices, indices, format!("gizmo_ring_{axis}"))
+    }
+
+    pub fn scale_handle(axis: usize) -> Mesh {
+        let (u, v, w) = basis(axis);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        cylinder(&mut vertices, &mut indices, u, v, w, 0.0, 0.85, 0.02, 8);
+        cube(&mut vertices, &mut indices, w * 0.92, 0.13);
+        Mesh::new(vertices, indices, format!("gizmo_scale_{axis}"))
+    }
+}
+
 pub struct GpuMesh {
     pub vertex_buffer: wgpu::Buffer,
     pub index_buffer: wgpu::Buffer,

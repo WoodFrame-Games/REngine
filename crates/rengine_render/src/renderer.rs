@@ -1,7 +1,7 @@
 //! WebGPU renderer: lit + textured meshes, directional shadows, dynamic
 //! model uniforms. Shared by games and the editor.
 
-use crate::mesh::{GpuMesh, Mesh, Vertex};
+use crate::mesh::{gizmo, GpuMesh, Mesh, Vertex};
 use rengine_core::{Error, Mat4, Result, Vec3};
 use std::borrow::Cow;
 use std::num::NonZeroU64;
@@ -90,6 +90,26 @@ fn fs(input: VertexOut) -> @location(0) vec4<f32> {
     let base = mix(vec3<f32>(1.0), texel.rgb, model.flags.x);
     let lit = 0.22 + diffuse * shadow;
     return vec4<f32>(model.color.rgb * base * lit + vec3<f32>(specular * shadow), model.color.a);
+}
+"#;
+
+const GIZMO_SHADER: &str = r#"
+struct Model {
+    transform: mat4x4<f32>,
+    color: vec4<f32>,
+    flags: vec4<f32>,
+};
+
+@group(0) @binding(0) var<uniform> model: Model;
+
+@vertex
+fn vs(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
+    return model.transform * vec4<f32>(position, 1.0);
+}
+
+@fragment
+fn fs() -> @location(0) vec4<f32> {
+    return model.color;
 }
 "#;
 
@@ -279,7 +299,11 @@ pub struct Renderer {
     shadow_sampler: wgpu::Sampler,
     main_pipeline: wgpu::RenderPipeline,
     shadow_pipeline: wgpu::RenderPipeline,
+    gizmo_pipeline: wgpu::RenderPipeline,
+    gizmo_model_buffer: wgpu::Buffer,
+    gizmo_bind_group: wgpu::BindGroup,
     meshes: Vec<GpuMesh>,
+    gizmo_meshes: Vec<usize>,
     textures: Vec<GpuTexture>,
 }
 
@@ -653,6 +677,90 @@ impl Renderer {
             multiview: None,
         });
 
+        let gizmo_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("gizmo layout"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: true,
+                    min_binding_size: NonZeroU64::new(MODEL_SIZE),
+                },
+                count: None,
+            }],
+        });
+        let gizmo_model_buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("gizmo uniforms"),
+            size: MODEL_STRIDE * MAX_DRAWS as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        let gizmo_bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("gizmo bind group"),
+            layout: &gizmo_layout,
+            entries: &[wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &gizmo_model_buffer,
+                    offset: 0,
+                    size: NonZeroU64::new(MODEL_SIZE),
+                }),
+            }],
+        });
+        let gizmo_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("gizmo shader"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(GIZMO_SHADER)),
+        });
+        let gizmo_pipeline_layout =
+            device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("gizmo pipeline layout"),
+                bind_group_layouts: &[&gizmo_layout],
+                push_constant_ranges: &[],
+            });
+        let gizmo_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("gizmo pipeline"),
+            layout: Some(&gizmo_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &gizmo_shader,
+                entry_point: "vs",
+                compilation_options: Default::default(),
+                buffers: &[wgpu::VertexBufferLayout {
+                    array_stride: std::mem::size_of::<Vertex>() as u64,
+                    step_mode: wgpu::VertexStepMode::Vertex,
+                    attributes: &[wgpu::VertexAttribute {
+                        format: wgpu::VertexFormat::Float32x3,
+                        offset: 0,
+                        shader_location: 0,
+                    }],
+                }],
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &gizmo_shader,
+                entry_point: "fs",
+                compilation_options: Default::default(),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format,
+                    blend: Some(wgpu::BlendState::REPLACE),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                cull_mode: None,
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: wgpu::TextureFormat::Depth32Float,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::Always,
+                stencil: wgpu::StencilState::default(),
+                bias: wgpu::DepthBiasState::default(),
+            }),
+            multisample: wgpu::MultisampleState::default(),
+            multiview: None,
+        });
+
         let mut renderer = Self {
             surface,
             window,
@@ -673,10 +781,26 @@ impl Renderer {
             shadow_sampler,
             main_pipeline,
             shadow_pipeline,
+            gizmo_pipeline,
+            gizmo_model_buffer,
+            gizmo_bind_group,
             meshes: Vec::new(),
+            gizmo_meshes: Vec::new(),
             textures: Vec::new(),
         };
         renderer.register_white_texture();
+        for axis in 0..3 {
+            let handle = renderer.upload_mesh(&gizmo::arrow(axis));
+            renderer.gizmo_meshes.push(handle);
+        }
+        for axis in 0..3 {
+            let handle = renderer.upload_mesh(&gizmo::ring(axis));
+            renderer.gizmo_meshes.push(handle);
+        }
+        for axis in 0..3 {
+            let handle = renderer.upload_mesh(&gizmo::scale_handle(axis));
+            renderer.gizmo_meshes.push(handle);
+        }
         Ok(renderer)
     }
 
@@ -767,6 +891,40 @@ impl Renderer {
     pub fn mesh_half_extents(&self, mesh: usize) -> Option<[f32; 3]> {
         self.meshes.get(mesh).map(|m| m.half_extents)
     }
+    pub fn gizmo_arrow(&self, axis: usize) -> usize {
+        self.gizmo_meshes[axis]
+    }
+    pub fn gizmo_ring(&self, axis: usize) -> usize {
+        self.gizmo_meshes[3 + axis]
+    }
+    pub fn gizmo_scale_handle(&self, axis: usize) -> usize {
+        self.gizmo_meshes[6 + axis]
+    }
+
+    /// Draw editor gizmo geometry on top of the scene (depth-tested but always
+    /// drawn over the object it belongs to).
+    pub fn draw_gizmo<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, draws: &[Draw]) {
+        pass.set_pipeline(&self.gizmo_pipeline);
+        for (index, draw) in draws.iter().take(MAX_DRAWS).enumerate() {
+            let Some(mesh) = self.meshes.get(draw.mesh) else {
+                continue;
+            };
+            self.queue.write_buffer(
+                &self.gizmo_model_buffer,
+                index as u64 * MODEL_STRIDE,
+                &model_bytes(draw.model, draw.color, false),
+            );
+            pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
+            pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
+            pass.set_bind_group(
+                0,
+                &self.gizmo_bind_group,
+                &[index as u32 * MODEL_STRIDE as u32],
+            );
+            pass.draw_indexed(0..mesh.index_count, 0, 0..1);
+        }
+    }
+
     pub fn mesh_name(&self, mesh: usize) -> Option<&str> {
         self.meshes.get(mesh).map(|m| m.name.as_str())
     }
