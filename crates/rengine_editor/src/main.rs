@@ -16,10 +16,19 @@ use winit::raw_window_handle::HasDisplayHandle;
 use winit::window::WindowBuilder;
 
 fn main() {
+    let project_dir = std::env::args()
+        .nth(1)
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(r"C:\Work\REngineProjects\Sandbox"));
+    let project_name = project_dir
+        .file_name()
+        .map(|name| name.to_string_lossy().to_string())
+        .unwrap_or_else(|| "Sandbox".to_string());
+
     let event_loop = EventLoop::new().expect("event loop creation failed");
     let window = Arc::new(
         WindowBuilder::new()
-            .with_title("REngine Editor")
+            .with_title(format!("REngine Editor — {project_name}"))
             .with_inner_size(winit::dpi::LogicalSize::new(1280u32, 720u32))
             .build(&event_loop)
             .expect("window creation failed"),
@@ -45,10 +54,6 @@ fn main() {
     );
     let egui_renderer = egui_wgpu::Renderer::new(renderer.device(), format, None, 1);
 
-    let project_dir = std::env::args()
-        .nth(1)
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(r"C:\Work\REngineProjects\Sandbox"));
     if let Err(error) = std::fs::create_dir_all(project_dir.join("scenes")) {
         eprintln!("[rengine] cannot create project folder: {error}");
         return;

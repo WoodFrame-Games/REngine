@@ -129,6 +129,8 @@ pub struct Editor {
     new_asset_dialog: Option<(AssetKind, PathBuf)>,
     bottom_height: f32,
     bottom_tab: BottomTab,
+    context_target: Option<Entity>,
+    pending_right_click: Option<(f32, f32)>,
     project_selected: PathBuf,
 }
 
@@ -207,6 +209,8 @@ impl Editor {
             new_asset_dialog: None,
             bottom_height: 260.0,
             bottom_tab: BottomTab::Project,
+            context_target: None,
+            pending_right_click: None,
             project_selected: project_dir.clone(),
             project_dir,
         };
@@ -273,6 +277,9 @@ impl Editor {
             } => {
                 input.right_held = *state == ElementState::Pressed;
                 input.last_cursor = None;
+                if *state == ElementState::Pressed {
+                    self.pending_right_click = self.cursor_pos;
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let current = (position.x as f32, position.y as f32);
@@ -419,6 +426,17 @@ impl Editor {
             }
             self.ignore_next_click = false;
         }
+        if let Some(click) = self.pending_right_click.take() {
+            let scale_factor = self.renderer.window().scale_factor() as f32;
+            let point = egui::pos2(click.0 / scale_factor, click.1 / scale_factor);
+            if self.game_view_rect.contains(point) {
+                self.context_target =
+                    pick_object(self.app.world(), &self.renderer, self.game_view_rect, point);
+                if let Some(entity) = self.context_target {
+                    self.selected = Some(entity);
+                }
+            }
+        }
         self.move_selection(delta);
         self.fps_elapsed += elapsed;
         self.fps_frames += 1;
@@ -495,6 +513,16 @@ impl Editor {
         egui::TopBottomPanel::bottom("bottom_dock")
             .exact_height(self.bottom_height)
             .show(ctx, |ui| {
+                // Context menu on any empty part of the dock.
+                let dock_rect = ui.available_rect_before_wrap();
+                let dock_background = ui.interact(
+                    dock_rect,
+                    ui.id().with("dock_background"),
+                    egui::Sense::click(),
+                );
+                let selected_dir = self.project_selected.clone();
+                project_context_menu(&dock_background, &selected_dir, &mut self.new_asset_dialog);
+
                 // Drag the top strip to resize only this dock, not the window.
                 let rect = ui.available_rect_before_wrap();
                 let handle_rect =
@@ -676,8 +704,26 @@ impl Editor {
                     ui.label(format!("{:?}", self.mode));
                 });
                 let size = ui.available_size_before_wrap();
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
+                let (rect, view_response) = ui.allocate_exact_size(size, egui::Sense::click());
                 self.game_view_rect = rect;
+                view_response.context_menu(|ui| {
+                    if let Some(entity) = self.context_target {
+                        let name = self
+                            .app
+                            .world()
+                            .get::<Name>(entity)
+                            .map(|name| name.0.clone())
+                            .unwrap_or_else(|| format!("#{}", entity.index()));
+                        ui.label(name);
+                        if ui.button("Delete Entity").clicked() {
+                            self.delete_selected(entity);
+                            self.context_target = None;
+                            ui.close_menu();
+                        }
+                    } else {
+                        ui.label("No entity under cursor");
+                    }
+                });
                 let painter = ui.painter_at(rect);
                 painter.rect_stroke(
                     rect,
