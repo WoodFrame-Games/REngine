@@ -68,6 +68,13 @@ pub struct Editor {
     project_dir: PathBuf,
     scene_path: PathBuf,
     camera_input: CameraInput,
+    game_view_rect: egui::Rect,
+    cursor_pos: Option<(f32, f32)>,
+    pending_click: Option<(f32, f32)>,
+    move_x: i8,
+    move_z: i8,
+    shift_held: bool,
+    object_moving: bool,
 }
 
 impl Editor {
@@ -132,6 +139,13 @@ impl Editor {
             project_dir,
             scene_path,
             camera_input: CameraInput::default(),
+            game_view_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::ZERO),
+            cursor_pos: None,
+            pending_click: None,
+            move_x: 0,
+            move_z: 0,
+            shift_held: false,
+            object_moving: false,
         };
         editor.history.reset(editor.app.world());
         editor.log.push(format!(
@@ -163,8 +177,18 @@ impl Editor {
                     PhysicalKey::Code(KeyCode::KeyA) => input.right -= value,
                     PhysicalKey::Code(KeyCode::KeyE) => input.up += value,
                     PhysicalKey::Code(KeyCode::KeyQ) => input.up -= value,
+                    PhysicalKey::Code(KeyCode::ArrowRight) => self.move_x += value,
+                    PhysicalKey::Code(KeyCode::ArrowLeft) => self.move_x -= value,
+                    PhysicalKey::Code(KeyCode::ArrowUp) => self.move_z += value,
+                    PhysicalKey::Code(KeyCode::ArrowDown) => self.move_z -= value,
+                    PhysicalKey::Code(KeyCode::ShiftLeft)
+                    | PhysicalKey::Code(KeyCode::ShiftRight) => {
+                        self.shift_held = key.state == ElementState::Pressed
+                    }
                     _ => {}
                 }
+                self.move_x = self.move_x.clamp(-1, 1);
+                self.move_z = self.move_z.clamp(-1, 1);
                 input.forward = input.forward.clamp(-1, 1);
                 input.right = input.right.clamp(-1, 1);
                 input.up = input.up.clamp(-1, 1);
@@ -174,6 +198,9 @@ impl Editor {
                 input.right = 0;
                 input.up = 0;
                 input.right_held = false;
+                self.move_x = 0;
+                self.move_z = 0;
+                self.shift_held = false;
             }
             WindowEvent::MouseInput {
                 button: MouseButton::Right,
@@ -182,6 +209,15 @@ impl Editor {
             } => {
                 input.right_held = *state == ElementState::Pressed;
                 input.last_cursor = None;
+            }
+            WindowEvent::MouseInput {
+                button: MouseButton::Left,
+                state: ElementState::Released,
+                ..
+            } => {
+                if !input.right_held {
+                    self.pending_click = self.cursor_pos;
+                }
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let current = (position.x as f32, position.y as f32);
@@ -193,6 +229,7 @@ impl Editor {
                     }
                 }
                 input.last_cursor = Some(current);
+                self.cursor_pos = Some(current);
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 let steps = match delta {
@@ -227,7 +264,12 @@ impl Editor {
         let now = Instant::now();
         let elapsed = now.duration_since(self.last_frame).as_secs_f32();
         self.last_frame = now;
-        self.apply_camera_input(elapsed.min(0.1));
+        let delta = elapsed.min(0.1);
+        self.apply_camera_input(delta);
+        if let Some(click) = self.pending_click.take() {
+            self.pick_at(click);
+        }
+        self.move_selection(delta);
         self.fps_elapsed += elapsed;
         self.fps_frames += 1;
         if self.fps_elapsed >= 0.5 {
@@ -426,7 +468,8 @@ impl Editor {
                     ui.label(format!("{:?}", self.mode));
                 });
                 let size = ui.available_size_before_wrap();
-                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(size, egui::Sense::click());
+                self.game_view_rect = rect;
                 let painter = ui.painter_at(rect);
                 painter.rect_stroke(
                     rect,
@@ -560,6 +603,74 @@ impl Editor {
         surface_texture.present();
     }
 
+    fn pick_at(&mut self, physical_point: (f32, f32)) {
+        let scale_factor = self.renderer.window().scale_factor() as f32;
+        let point = egui::pos2(
+            physical_point.0 / scale_factor,
+            physical_point.1 / scale_factor,
+        );
+        let hit = pick_object(self.app.world(), self.game_view_rect, point);
+        self.selected = hit;
+        if let Some(entity) = hit {
+            let name = self
+                .app
+                .world()
+                .get::<Name>(entity)
+                .map(|name| name.0.clone())
+                .unwrap_or_else(|| format!("#{}", entity.index()));
+            self.log.push(format!("selected {name}"));
+        }
+    }
+
+    /// Arrow keys move the selected object relative to the camera's ground plane.
+    /// Hold Shift for a larger step.
+    fn move_selection(&mut self, delta: f32) {
+        if self.move_x == 0 && self.move_z == 0 {
+            self.object_moving = false;
+            return;
+        }
+        if self.mode != Mode::Edit {
+            return;
+        }
+        let Some(entity) = self.selected else {
+            return;
+        };
+        if !self.app.world().contains(entity) {
+            return;
+        }
+
+        let camera = self
+            .app
+            .world()
+            .query_one::<Camera3D>()
+            .next()
+            .map(|(entity, _)| entity);
+        let Some(camera) = camera else {
+            return;
+        };
+        let rotation = self
+            .app
+            .world()
+            .get::<Transform3D>(camera)
+            .map(|transform| transform.rotation)
+            .unwrap_or(Quat::IDENTITY);
+        let movement =
+            selection_movement(rotation, self.move_x, self.move_z, self.shift_held, delta);
+
+        if !self.object_moving {
+            let before = self.app.world().clone();
+            if self.history.can_undo() {
+                self.history.checkpoint(&before);
+            } else {
+                self.history.reset(&before);
+            }
+            self.object_moving = true;
+        }
+        if let Some(transform) = self.app.world_mut().get_mut::<Transform3D>(entity) {
+            transform.translation = transform.translation + movement;
+        }
+    }
+
     /// Free-fly camera: WASD moves along view axes, QE moves vertically,
     /// right-drag looks around and the wheel changes speed.
     fn apply_camera_input(&mut self, delta: f32) {
@@ -638,6 +749,90 @@ impl Editor {
     }
 }
 
+/// Cast a ray through a point in the Game view and select the nearest mesh.
+fn pick_object(
+    world: &rengine::prelude::World,
+    rect: egui::Rect,
+    point: egui::Pos2,
+) -> Option<Entity> {
+    let (_, camera_transform, camera) = world.query_two::<Transform3D, Camera3D>().next()?;
+    if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return None;
+    }
+
+    let ndc_x = (point.x - rect.min.x) / rect.width() * 2.0 - 1.0;
+    let ndc_y = 1.0 - (point.y - rect.min.y) / rect.height() * 2.0;
+    let aspect = rect.width() / rect.height();
+    let scale = (camera.fov_y * 0.5).tan();
+
+    let rotation = camera_transform.rotation;
+    let forward = rotation.mul_vec3(Vec3::FORWARD);
+    let right = rotation.mul_vec3(Vec3::new(1.0, 0.0, 0.0));
+    let up = rotation.mul_vec3(Vec3::UP);
+    let direction = forward + right * (ndc_x * scale * aspect) + up * (ndc_y * scale);
+    let direction = direction.normalize();
+    let origin = camera_transform.translation;
+
+    let mut best: Option<(f32, Entity)> = None;
+    for (entity, transform, _) in world.query_two::<Transform3D, MeshRenderer>() {
+        let half = Vec3::new(
+            transform.scale.x * 0.5,
+            transform.scale.y * 0.5,
+            transform.scale.z * 0.5,
+        );
+        if let Some(distance) = ray_hits_box(origin, direction, transform.translation, half) {
+            if best.is_none_or(|(current, _)| distance < current) {
+                best = Some((distance, entity));
+            }
+        }
+    }
+    best.map(|(_, entity)| entity)
+}
+
+/// Arrow-key movement on the ground plane relative to the camera yaw.
+fn selection_movement(rotation: Quat, move_x: i8, move_z: i8, shift: bool, delta: f32) -> Vec3 {
+    let forward = rotation.mul_vec3(Vec3::FORWARD);
+    let right = rotation.mul_vec3(Vec3::new(1.0, 0.0, 0.0));
+    let flat_forward = Vec3::new(forward.x, 0.0, forward.z).normalize();
+    let flat_right = Vec3::new(right.x, 0.0, right.z).normalize();
+    let step = if shift { 5.0 } else { 1.0 } * delta;
+    (flat_right * move_x as f32 + flat_forward * move_z as f32) * step
+}
+
+fn ray_hits_box(origin: Vec3, direction: Vec3, center: Vec3, half: Vec3) -> Option<f32> {
+    let origin_axes = [origin.x, origin.y, origin.z];
+    let direction_axes = [direction.x, direction.y, direction.z];
+    let center_axes = [center.x, center.y, center.z];
+    let half_axes = [half.x, half.y, half.z];
+
+    let mut near = 0.0f32;
+    let mut far = f32::INFINITY;
+    for axis in 0..3 {
+        let direction = direction_axes[axis];
+        let low = center_axes[axis] - half_axes[axis];
+        let high = center_axes[axis] + half_axes[axis];
+        if direction.abs() < 1e-6 {
+            if origin_axes[axis] < low || origin_axes[axis] > high {
+                return None;
+            }
+            continue;
+        }
+        let first = (low - origin_axes[axis]) / direction;
+        let second = (high - origin_axes[axis]) / direction;
+        let (entry, exit) = if first < second {
+            (first, second)
+        } else {
+            (second, first)
+        };
+        near = near.max(entry);
+        far = far.min(exit);
+        if near > far {
+            return None;
+        }
+    }
+    Some(near)
+}
+
 fn step_camera(transform: &mut Transform3D, input: &CameraInput, delta: f32) {
     let step = input.speed * delta;
     let yaw = Quat::from_axis_angle(Vec3::UP, input.yaw);
@@ -691,8 +886,41 @@ fn seed_scene(app: &mut App, cube_mesh: usize, plane_mesh: usize) {
 
 #[cfg(test)]
 mod tests {
-    use super::{step_camera, CameraInput};
-    use rengine::prelude::Transform3D;
+    use super::{ray_hits_box, selection_movement, step_camera, CameraInput};
+    use rengine::prelude::{Quat, Transform3D, Vec3};
+
+    #[test]
+    fn arrows_move_relative_to_camera() {
+        let movement = selection_movement(Quat::IDENTITY, 1, 0, false, 1.0);
+        assert!((movement.x - 1.0).abs() < 1e-6);
+        assert!(movement.z.abs() < 1e-6);
+
+        let forward = selection_movement(Quat::IDENTITY, 0, 1, false, 1.0);
+        assert!((forward.z + 1.0).abs() < 1e-6);
+
+        let fast = selection_movement(Quat::IDENTITY, 1, 0, true, 1.0);
+        assert!((fast.x - 5.0).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ray_box_pick() {
+        let hit = ray_hits_box(
+            Vec3::new(0.0, 0.0, 5.0),
+            Vec3::FORWARD,
+            Vec3::ZERO,
+            Vec3::new(0.5, 0.5, 0.5),
+        );
+        assert!(hit.is_some());
+        assert!((hit.unwrap() - 4.5).abs() < 1e-5);
+
+        let miss = ray_hits_box(
+            Vec3::new(3.0, 0.0, 5.0),
+            Vec3::FORWARD,
+            Vec3::ZERO,
+            Vec3::new(0.5, 0.5, 0.5),
+        );
+        assert!(miss.is_none());
+    }
 
     #[test]
     fn forward_moves_along_view_direction() {
