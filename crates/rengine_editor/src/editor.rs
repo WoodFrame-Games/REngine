@@ -105,6 +105,7 @@ pub struct Editor {
     game_view_rect: egui::Rect,
     cursor_pos: Option<(f32, f32)>,
     pending_click: Option<(f32, f32)>,
+    ignore_next_click: bool,
     move_x: i8,
     move_z: i8,
     shift_held: bool,
@@ -178,6 +179,7 @@ impl Editor {
             game_view_rect: egui::Rect::from_min_size(egui::Pos2::ZERO, egui::Vec2::ZERO),
             cursor_pos: None,
             pending_click: None,
+            ignore_next_click: false,
             move_x: 0,
             move_z: 0,
             shift_held: false,
@@ -284,7 +286,7 @@ impl Editor {
                 if let Some((x, y)) = self.cursor_pos {
                     let point = egui::pos2(x / scale, y / scale);
                     self.gizmo_drag = self.begin_gizmo_drag(point);
-                    if self.gizmo_drag.is_none() {
+                    if self.gizmo_drag.is_none() && self.game_view_rect.contains(point) {
                         self.pending_click = Some((x, y));
                     }
                 }
@@ -295,6 +297,8 @@ impl Editor {
                 ..
             } => {
                 if self.gizmo_drag.take().is_some() {
+                    self.ignore_next_click = true;
+                    self.pending_click = None;
                     self.log.push("gizmo drag finished".to_string());
                 }
             }
@@ -386,7 +390,10 @@ impl Editor {
         let delta = elapsed.min(0.1);
         self.apply_camera_input(delta);
         if let Some(click) = self.pending_click.take() {
-            self.pick_at(click);
+            if !self.ignore_next_click {
+                self.pick_at(click);
+            }
+            self.ignore_next_click = false;
         }
         self.move_selection(delta);
         self.fps_elapsed += elapsed;
@@ -769,6 +776,9 @@ impl Editor {
             physical_point.0 / scale_factor,
             physical_point.1 / scale_factor,
         );
+        if !self.game_view_rect.contains(point) {
+            return;
+        }
         let hit = pick_object(self.app.world(), &self.renderer, self.game_view_rect, point);
         self.selected = hit;
         if let Some(entity) = hit {
