@@ -29,6 +29,12 @@ enum BottomTab {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AssetKind {
+    Scene,
+    Folder,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum GizmoAxis {
     X,
     Y,
@@ -120,6 +126,8 @@ pub struct Editor {
     gizmo_drag: Option<GizmoDrag>,
     import_path: String,
     new_asset_name: String,
+    new_asset_dialog: Option<(AssetKind, PathBuf)>,
+    bottom_height: f32,
     bottom_tab: BottomTab,
     project_selected: PathBuf,
 }
@@ -196,6 +204,8 @@ impl Editor {
             gizmo_drag: None,
             import_path: String::new(),
             new_asset_name: String::new(),
+            new_asset_dialog: None,
+            bottom_height: 260.0,
             bottom_tab: BottomTab::Project,
             project_selected: project_dir.clone(),
             project_dir,
@@ -483,10 +493,28 @@ impl Editor {
         });
 
         egui::TopBottomPanel::bottom("bottom_dock")
-            .default_height(260.0)
-            .min_height(160.0)
-            .resizable(true)
+            .exact_height(self.bottom_height)
             .show(ctx, |ui| {
+                // Drag the top strip to resize only this dock, not the window.
+                let rect = ui.available_rect_before_wrap();
+                let handle_rect =
+                    egui::Rect::from_min_max(rect.min, egui::pos2(rect.max.x, rect.min.y + 6.0));
+                let handle = ui.interact(
+                    handle_rect,
+                    ui.id().with("dock_resize"),
+                    egui::Sense::drag(),
+                );
+                if handle.dragged() {
+                    let max_height = ctx.screen_rect().height() - 220.0;
+                    self.bottom_height =
+                        (self.bottom_height - handle.drag_delta().y).clamp(160.0, max_height);
+                }
+                ui.painter().hline(
+                    rect.min.x..=rect.max.x,
+                    rect.min.y + 3.0,
+                    egui::Stroke::new(2.0, egui::Color32::from_gray(90)),
+                );
+
                 ui.horizontal(|ui| {
                     for (tab, name) in [
                         (BottomTab::Project, "Project"),
@@ -508,27 +536,11 @@ impl Editor {
                         let root = self.project_dir.clone();
                         let selected = self.project_selected.clone();
                         if let Some(action) =
-                            project_browser(ui, &root, &selected, &mut self.new_asset_name)
+                            project_browser(ui, &root, &selected, &mut self.new_asset_dialog)
                         {
                             match action {
                                 ProjectAction::Select(path) => self.project_selected = path,
-                                ProjectAction::Open(path) => {
-                                    self.open_scene(&path);
-                                }
-                                ProjectAction::NewScene(dir) => {
-                                    self.create_scene(&dir, self.new_asset_name.clone());
-                                    self.new_asset_name.clear();
-                                }
-                                ProjectAction::NewFolder(dir) => {
-                                    let path = dir.join(self.new_asset_name.trim());
-                                    if let Err(error) = fs::create_dir_all(&path) {
-                                        self.log.push(format!("cannot create folder: {error}"));
-                                    } else {
-                                        self.log
-                                            .push(format!("folder created: {}", path.display()));
-                                    }
-                                    self.new_asset_name.clear();
-                                }
+                                ProjectAction::Open(path) => self.open_scene(&path),
                             }
                         }
                     }
@@ -745,6 +757,51 @@ impl Editor {
                     }
                 }
             });
+
+        if let Some((kind, directory)) = self.new_asset_dialog.clone() {
+            let mut close = false;
+            let mut create = false;
+            egui::Window::new("Create asset")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+                .show(ctx, |ui| {
+                    ui.label(match kind {
+                        AssetKind::Scene => "New scene name:",
+                        AssetKind::Folder => "New folder name:",
+                    });
+                    ui.text_edit_singleline(&mut self.new_asset_name);
+                    ui.horizontal(|ui| {
+                        create = ui.button("Create").clicked();
+                        close = ui.button("Cancel").clicked();
+                    });
+                });
+            if create {
+                let name = self.new_asset_name.trim().to_string();
+                if !name.is_empty() {
+                    match kind {
+                        AssetKind::Scene => self.create_scene(&directory, name),
+                        AssetKind::Folder => {
+                            let path = directory.join(name);
+                            match fs::create_dir_all(&path) {
+                                Ok(()) => {
+                                    self.project_selected = path.clone();
+                                    self.log.push(format!("folder created: {}", path.display()));
+                                }
+                                Err(error) => {
+                                    self.log.push(format!("cannot create folder: {error}"))
+                                }
+                            }
+                        }
+                    }
+                }
+                close = true;
+            }
+            if close {
+                self.new_asset_name.clear();
+                self.new_asset_dialog = None;
+            }
+        }
 
         if !ctx.input(|input| input.pointer.any_down()) {
             self.dragging = false;
@@ -1226,8 +1283,6 @@ fn distance_to_segment(point: egui::Pos2, start: egui::Pos2, end: egui::Pos2) ->
 enum ProjectAction {
     Select(PathBuf),
     Open(PathBuf),
-    NewScene(PathBuf),
-    NewFolder(PathBuf),
 }
 
 fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) {
@@ -1248,26 +1303,19 @@ fn collect_files(directory: &Path, files: &mut Vec<PathBuf>) {
 fn project_context_menu(
     response: &egui::Response,
     directory: &Path,
-    name: &mut String,
+    dialog: &mut Option<(AssetKind, PathBuf)>,
 ) -> Option<ProjectAction> {
-    let mut action = None;
     response.context_menu(|ui| {
-        ui.label("Name:");
-        ui.text_edit_singleline(name);
         if ui.button("New Scene").clicked() {
-            if !name.trim().is_empty() {
-                action = Some(ProjectAction::NewScene(directory.to_path_buf()));
-            }
+            *dialog = Some((AssetKind::Scene, directory.to_path_buf()));
             ui.close_menu();
         }
         if ui.button("New Folder").clicked() {
-            if !name.trim().is_empty() {
-                action = Some(ProjectAction::NewFolder(directory.to_path_buf()));
-            }
+            *dialog = Some((AssetKind::Folder, directory.to_path_buf()));
             ui.close_menu();
         }
     });
-    action
+    None
 }
 
 fn folder_tree(
@@ -1275,7 +1323,7 @@ fn folder_tree(
     directory: &Path,
     selected: &Path,
     depth: usize,
-    name: &mut String,
+    dialog: &mut Option<(AssetKind, PathBuf)>,
 ) -> Option<ProjectAction> {
     let mut entries: Vec<_> = fs::read_dir(directory)
         .into_iter()
@@ -1295,10 +1343,10 @@ fn folder_tree(
         if response.inner.clicked() {
             chosen = Some(ProjectAction::Select(path.clone()));
         }
-        if let Some(action) = project_context_menu(&response.response, &path, name) {
+        if let Some(action) = project_context_menu(&response.response, &path, dialog) {
             chosen = Some(action);
         }
-        if let Some(inner) = folder_tree(ui, &path, selected, depth + 1, name) {
+        if let Some(inner) = folder_tree(ui, &path, selected, depth + 1, dialog) {
             chosen = Some(inner);
         }
     }
@@ -1309,7 +1357,7 @@ fn project_browser(
     ui: &mut egui::Ui,
     root: &Path,
     selected: &Path,
-    name: &mut String,
+    dialog: &mut Option<(AssetKind, PathBuf)>,
 ) -> Option<ProjectAction> {
     let width = ui.available_width();
     let left_width = width * 0.45;
@@ -1319,11 +1367,23 @@ fn project_browser(
             egui::vec2(left_width, ui.available_height()),
             egui::Layout::top_down(egui::Align::Min),
             |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    if let Some(action) = folder_tree(ui, root, selected, 0, name) {
-                        chosen = Some(action);
-                    }
-                });
+                let background = ui.interact(
+                    ui.available_rect_before_wrap(),
+                    ui.id().with("folders_bg"),
+                    egui::Sense::click(),
+                );
+                project_context_menu(&background, root, dialog);
+                if background.clicked() {
+                    chosen = Some(ProjectAction::Select(root.to_path_buf()));
+                }
+                let root_response = ui.selectable_label(selected == root, "▸ (root)");
+                if root_response.clicked() {
+                    chosen = Some(ProjectAction::Select(root.to_path_buf()));
+                }
+                project_context_menu(&root_response, root, dialog);
+                if let Some(action) = folder_tree(ui, root, selected, 0, dialog) {
+                    chosen = Some(action);
+                }
             },
         );
         ui.separator();
@@ -1337,13 +1397,13 @@ fn project_browser(
                     .unwrap_or_else(|| root.to_string_lossy().to_string());
                 ui.heading(title);
                 ui.separator();
-                if let Some(action) = project_context_menu(
-                    &ui.label("Right-click to create scene or folder"),
-                    selected,
-                    name,
-                ) {
-                    chosen = Some(action);
-                }
+                let background = ui.interact(
+                    ui.available_rect_before_wrap(),
+                    ui.id().with("files_bg"),
+                    egui::Sense::click(),
+                );
+                project_context_menu(&background, selected, dialog);
+                ui.label("Right-click to create scene or folder");
                 egui::ScrollArea::vertical().show(ui, |ui| {
                     let mut files = Vec::new();
                     collect_files(selected, &mut files);
@@ -1355,6 +1415,7 @@ fn project_browser(
                             .to_string();
                         let size = fs::metadata(&path).map(|meta| meta.len()).unwrap_or(0);
                         let response = ui.selectable_label(false, format!("{label}  ({size} B)"));
+                        project_context_menu(&response, selected, dialog);
                         if response.double_clicked()
                             && path
                                 .extension()
