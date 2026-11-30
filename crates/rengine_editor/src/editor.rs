@@ -4,8 +4,8 @@ use crate::history::History;
 use crate::registry::ComponentRegistry;
 use egui::epaint::textures::TexturesDelta;
 use rengine::prelude::{
-    collect_frame, demo_scene, load_scene, save_scene, App, Camera3D, Draw, Entity, Light3D, Mat4,
-    Mesh, MeshRenderer, Name, Quat, Renderer, Rotator, Transform3D, Vec3, Velocity, World,
+    collect_frame, demo_scene, load_scene, save_scene, App, Camera3D, Entity, GizmoDraw, Light3D,
+    Mat4, Mesh, MeshRenderer, Name, Quat, Renderer, Rotator, Transform3D, Vec3, Velocity, World,
 };
 use rengine_asset::{load_gltf, load_image};
 use std::fs;
@@ -76,6 +76,28 @@ impl GizmoAxis {
     }
 }
 
+/// Unity's own axis colours (`Handles.s_XAxisColor` and friends), in the sRGB
+/// values the editor declares. The renderer wants linear, so they are converted
+/// before upload — otherwise the handles wash out.
+const AXIS_SRGB: [[u8; 3]; 3] = [[219, 62, 29], [154, 243, 72], [58, 122, 248]];
+/// Hover tint Unity applies to the axis under the cursor.
+const HIGHLIGHT_SRGB: [u8; 3] = [255, 235, 40];
+const CENTER_SRGB: [u8; 3] = [184, 199, 224];
+
+/// Screen distance in points at which an axis counts as hit.
+const GIZMO_HIT_RADIUS: f32 = 12.0;
+/// Gizmo world radius per unit of camera distance (Unity counter-scales the
+/// same way so the handles keep a stable on-screen size).
+const GIZMO_SCREEN_FACTOR: f32 = 0.20;
+
+#[derive(Clone, Copy, Debug)]
+struct GizmoHit {
+    axis: GizmoAxis,
+    screen_direction: egui::Vec2,
+    gizmo_scale: f32,
+    center: egui::Pos2,
+}
+
 #[derive(Debug)]
 struct GizmoDrag {
     axis: GizmoAxis,
@@ -86,6 +108,9 @@ struct GizmoDrag {
     gizmo_scale: f32,
     screen_direction: egui::Vec2,
     start_cursor: egui::Pos2,
+    center: egui::Pos2,
+    start_angle: f32,
+    rotate_sign: f32,
 }
 
 #[derive(Debug)]
@@ -153,6 +178,7 @@ pub struct Editor {
     context_target: Option<Entity>,
     pending_right_click: Option<(f32, f32)>,
     gizmo_mode: GizmoMode,
+    hovered_axis: Option<GizmoAxis>,
     rename_target: Option<Entity>,
     project_selected: PathBuf,
 }
@@ -235,11 +261,14 @@ impl Editor {
             context_target: None,
             pending_right_click: None,
             gizmo_mode: GizmoMode::Move,
+            hovered_axis: None,
             rename_target: None,
             project_selected: project_dir.clone(),
             project_dir,
         };
         editor.ensure_light_transform();
+        editor.repair_mesh_handles();
+        editor.reimport_assets();
         editor.history.reset(editor.app.world());
         editor.log.push(format!(
             "{} — {}",
@@ -365,10 +394,10 @@ impl Editor {
                 let point = egui::pos2(position.x as f32 / scale, position.y as f32 / scale);
                 if let Some(drag) = self.gizmo_drag.as_mut() {
                     let delta = point - drag.start_cursor;
+                    // One full `screen_direction` equals one gizmo radius, so the
+                    // normalized projection is a fraction of the handle length.
                     let amount = delta.dot(drag.screen_direction)
                         / drag.screen_direction.length_sq().max(1e-6);
-                    // `screen_direction` spans exactly one world unit, so the
-                    // normalized projection is already in world units.
                     let mode = drag.mode;
                     let axis = drag.axis;
                     let start_translation = drag.start_translation;
@@ -384,8 +413,12 @@ impl Editor {
                                         start_translation + axis.vector() * (amount * gizmo_scale);
                                 }
                                 GizmoMode::Rotate => {
-                                    let turn = Quat::from_axis_angle(axis.vector(), amount * 3.0);
-                                    transform.rotation = turn * start_rotation;
+                                    let angle =
+                                        (point.y - drag.center.y).atan2(point.x - drag.center.x);
+                                    let turn =
+                                        wrap_angle(angle - drag.start_angle) * drag.rotate_sign;
+                                    transform.rotation =
+                                        Quat::from_axis_angle(axis.vector(), turn) * start_rotation;
                                 }
                                 GizmoMode::Scale => {
                                     let factor = (1.0 + amount).max(0.05);
@@ -397,6 +430,8 @@ impl Editor {
                             }
                         }
                     }
+                } else {
+                    self.hovered_axis = self.gizmo_hit(point).map(|hit| hit.axis);
                 }
             }
             WindowEvent::Focused(false) => self.gizmo_drag = None,
@@ -404,7 +439,9 @@ impl Editor {
         }
     }
 
-    fn begin_gizmo_drag(&mut self, point: egui::Pos2) -> Option<GizmoDrag> {
+    /// Axis under the cursor, using Unity's picking rules: a segment test for
+    /// Move/Scale and a ring test for Rotate.
+    fn gizmo_hit(&self, point: egui::Pos2) -> Option<GizmoHit> {
         let entity = self.selected?;
         let (transform, camera_transform, camera) = {
             let world = self.app.world();
@@ -414,41 +451,105 @@ impl Editor {
             (transform, *camera_transform, *camera)
         };
         let rect = self.game_view_rect;
+        if !rect.contains(point) {
+            return None;
+        }
         let (center, _) = project_world(transform.translation, &camera_transform, &camera, rect)?;
         let distance = (transform.translation - camera_transform.translation).length();
-        let gizmo_scale = (distance * 0.12).clamp(0.3, 3.0);
+        let gizmo_scale = (distance * GIZMO_SCREEN_FACTOR).clamp(0.3, 3.0);
 
-        let mut best: Option<(f32, GizmoAxis, egui::Vec2)> = None;
+        let mut best: Option<(f32, GizmoHit)> = None;
         for axis in [GizmoAxis::X, GizmoAxis::Y, GizmoAxis::Z] {
-            let (tip, _) = project_world(
-                transform.translation + axis.vector() * gizmo_scale,
-                &camera_transform,
-                &camera,
-                rect,
-            )?;
-            let direction = tip - center;
-            let distance = distance_to_segment(point, center, tip);
-            if distance < 14.0 && best.is_none_or(|(current, _, _)| distance < current) {
-                best = Some((distance, axis, direction));
+            let direction = axis.vector();
+            let (hit_distance, screen_direction) = match self.gizmo_mode {
+                GizmoMode::Rotate => {
+                    let mut closest = f32::INFINITY;
+                    let mut radial = egui::Vec2::ZERO;
+                    const SAMPLES: usize = 64;
+                    for step in 0..SAMPLES {
+                        let angle = step as f32 / SAMPLES as f32 * std::f32::consts::TAU;
+                        let (u, v) = ring_basis(direction);
+                        let offset = (u * angle.cos() + v * angle.sin()) * gizmo_scale;
+                        let Some((ring_point, _)) = project_world(
+                            transform.translation + offset,
+                            &camera_transform,
+                            &camera,
+                            rect,
+                        ) else {
+                            continue;
+                        };
+                        let d = (ring_point - point).length();
+                        if d < closest {
+                            closest = d;
+                            radial = ring_point - center;
+                        }
+                    }
+                    if closest > GIZMO_HIT_RADIUS * 1.6 {
+                        continue;
+                    }
+                    let tangent = egui::vec2(-radial.y, radial.x);
+                    (closest, tangent)
+                }
+                GizmoMode::Move | GizmoMode::Scale => {
+                    let (tip, _) = project_world(
+                        transform.translation + direction * gizmo_scale,
+                        &camera_transform,
+                        &camera,
+                        rect,
+                    )?;
+                    (distance_to_segment(point, center, tip), tip - center)
+                }
+            };
+            if hit_distance > GIZMO_HIT_RADIUS {
+                continue;
+            }
+            if best.is_none_or(|(current, _)| hit_distance < current) {
+                best = Some((
+                    hit_distance,
+                    GizmoHit {
+                        axis,
+                        screen_direction,
+                        gizmo_scale,
+                        center,
+                    },
+                ));
             }
         }
 
-        let (_, axis, direction) = best?;
+        best.map(|(_, hit)| hit)
+    }
+
+    fn begin_gizmo_drag(&mut self, point: egui::Pos2) -> Option<GizmoDrag> {
+        let hit = self.gizmo_hit(point)?;
+        let entity = self.selected?;
+        let transform = *self.app.world().get::<Transform3D>(entity)?;
+        let camera_forward = {
+            let world = self.app.world();
+            let (_, camera_transform, _) = world.query_two::<Transform3D, Camera3D>().next()?;
+            let forward = camera_transform.rotation.mul_vec3(Vec3::FORWARD);
+            forward.dot(hit.axis.vector())
+        };
+
         let before = self.app.world().clone();
         if self.history.can_undo() {
             self.history.checkpoint(&before);
         } else {
             self.history.reset(&before);
         }
+
+        let start_angle = (point.y - hit.center.y).atan2(point.x - hit.center.x);
         Some(GizmoDrag {
-            axis,
+            axis: hit.axis,
             mode: self.gizmo_mode,
             start_translation: transform.translation,
             start_rotation: transform.rotation,
             start_scale: transform.scale,
-            gizmo_scale,
-            screen_direction: direction,
+            gizmo_scale: hit.gizmo_scale,
+            screen_direction: hit.screen_direction,
             start_cursor: point,
+            center: hit.center,
+            start_angle,
+            rotate_sign: if camera_forward > 0.0 { -1.0 } else { 1.0 },
         })
     }
 
@@ -982,7 +1083,16 @@ impl Editor {
             pixels_per_point,
         };
 
-        let scene = collect_frame(self.app.world(), width as f32 / height as f32);
+        // The 3D scene renders into the viewport sub-rectangle, not the whole
+        // surface: picking, gizmo hit-testing and `project_world` all assume the
+        // camera projects into `game_view_rect`.
+        let viewport = self.game_view_rect;
+        let vp_width = (viewport.width() * pixels_per_point).max(1.0);
+        let vp_height = (viewport.height() * pixels_per_point).max(1.0);
+        let vp_x = viewport.min.x * pixels_per_point;
+        let vp_y = viewport.min.y * pixels_per_point;
+
+        let scene = collect_frame(self.app.world(), vp_width / vp_height);
         self.renderer.set_camera(scene.camera);
         self.renderer.render_shadow(&scene.draws);
 
@@ -990,24 +1100,57 @@ impl Editor {
         if let Some(entity) = self.selected {
             if let Some(transform) = self.app.world().get::<Transform3D>(entity) {
                 let distance = (transform.translation - scene.camera.position).length();
-                let scale = (distance * 0.12).clamp(0.3, 3.0);
+                let scale = (distance * GIZMO_SCREEN_FACTOR).clamp(0.3, 3.0);
                 let model = Mat4::translation(
                     transform.translation.x,
                     transform.translation.y,
                     transform.translation.z,
                 ) * Mat4::scaling(scale, scale, scale);
-                let colors = [
-                    [0.90, 0.35, 0.35, 1.0],
-                    [0.45, 0.85, 0.45, 1.0],
-                    [0.40, 0.60, 0.95, 1.0],
-                ];
-                for (axis, color) in colors.iter().enumerate() {
-                    let mesh = match self.gizmo_mode {
-                        GizmoMode::Move => self.renderer.gizmo_arrow(axis),
-                        GizmoMode::Rotate => self.renderer.gizmo_ring(axis),
-                        GizmoMode::Scale => self.renderer.gizmo_scale_handle(axis),
-                    };
-                    gizmo_draws.push(Draw::new(mesh, model, *color));
+                let axis_color = |axis: usize| {
+                    if self.hovered_axis.map(GizmoAxis::index) == Some(axis) {
+                        srgb4(HIGHLIGHT_SRGB, 1.0)
+                    } else {
+                        srgb4(AXIS_SRGB[axis], 0.95)
+                    }
+                };
+                for axis in 0..3 {
+                    match self.gizmo_mode {
+                        GizmoMode::Move => {
+                            let color = axis_color(axis);
+                            gizmo_draws.push(GizmoDraw::new(
+                                self.renderer.gizmo_move_arrow(axis),
+                                model,
+                                color,
+                            ));
+                            let plane = [color[0], color[1], color[2], 0.42];
+                            gizmo_draws.push(GizmoDraw::new(
+                                self.renderer.gizmo_move_plane(axis),
+                                model,
+                                plane,
+                            ));
+                        }
+                        GizmoMode::Rotate => {
+                            gizmo_draws.push(GizmoDraw::new(
+                                self.renderer.gizmo_ring(axis),
+                                model,
+                                axis_color(axis),
+                            ));
+                        }
+                        GizmoMode::Scale => {
+                            gizmo_draws.push(GizmoDraw::new(
+                                self.renderer.gizmo_scale_handle(axis),
+                                model,
+                                axis_color(axis),
+                            ));
+                        }
+                    }
+                }
+                if !matches!(self.gizmo_mode, GizmoMode::Rotate) {
+                    gizmo_draws.push(GizmoDraw::new(
+                        self.renderer.gizmo_center(),
+                        model,
+                        srgb4(CENTER_SRGB, 0.85),
+                    ));
                 }
             }
         }
@@ -1057,6 +1200,8 @@ impl Editor {
                 timestamp_writes: None,
                 occlusion_query_set: None,
             });
+            pass.set_viewport(vp_x, vp_y, vp_width, vp_height, 0.0, 1.0);
+            pass.set_scissor_rect(vp_x as u32, vp_y as u32, vp_width as u32, vp_height as u32);
             self.renderer.draw_scene(&mut pass, &scene.draws);
             self.renderer.draw_gizmo(&mut pass, &gizmo_draws);
         }
@@ -1410,6 +1555,7 @@ impl Editor {
         match load_scene(&self.scene_path) {
             Ok(world) => {
                 *self.app.world_mut() = world;
+                self.repair_mesh_handles();
                 self.ensure_light_transform();
                 self.reimport_assets();
                 self.selected = None;
@@ -1418,6 +1564,22 @@ impl Editor {
                     .push(format!("loaded {}", self.scene_path.display()));
             }
             Err(error) => self.log.push(format!("load failed: {error}")),
+        }
+    }
+
+    /// Scene files store raw mesh handles. A file written while gizmo meshes
+    /// shared the handle space can point past the end of the scene list; pull
+    /// those back to the default cube instead of drawing nothing.
+    fn repair_mesh_handles(&mut self) {
+        let count = self.renderer.mesh_count().max(1);
+        let entities = self.app.world().entities();
+        let world = self.app.world_mut();
+        for entity in entities {
+            if let Some(renderer) = world.get_mut::<MeshRenderer>(entity) {
+                if renderer.mesh >= count {
+                    renderer.mesh = 0;
+                }
+            }
         }
     }
 
@@ -1495,6 +1657,48 @@ fn distance_to_segment(point: egui::Pos2, start: egui::Pos2, end: egui::Pos2) ->
     }
     let ratio = ((point - start).dot(segment) / length_squared).clamp(0.0, 1.0);
     point.distance(start + segment * ratio)
+}
+
+/// Unity declares gizmo colours in sRGB; the surface expects linear values.
+fn srgb4(color: [u8; 3], alpha: f32) -> [f32; 4] {
+    let channel = |value: u8| {
+        let unit = value as f32 / 255.0;
+        if unit <= 0.04045 {
+            unit / 12.92
+        } else {
+            ((unit + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    [
+        channel(color[0]),
+        channel(color[1]),
+        channel(color[2]),
+        alpha,
+    ]
+}
+
+/// Two unit vectors spanning the plane orthogonal to `axis`.
+fn ring_basis(axis: Vec3) -> (Vec3, Vec3) {
+    let axis = axis.normalize();
+    let helper = if axis.y.abs() < 0.9 {
+        Vec3::UP
+    } else {
+        Vec3::new(1.0, 0.0, 0.0)
+    };
+    let u = axis.cross(helper).normalize();
+    (u, axis.cross(u).normalize())
+}
+
+/// Wrap an angle difference into `-PI..PI` so a full turn never snaps.
+fn wrap_angle(angle: f32) -> f32 {
+    let mut value = angle;
+    while value > std::f32::consts::PI {
+        value -= std::f32::consts::TAU;
+    }
+    while value < -std::f32::consts::PI {
+        value += std::f32::consts::TAU;
+    }
+    value
 }
 
 /// Cast a ray through a point in the Game view and select the nearest mesh.
@@ -1791,8 +1995,8 @@ fn seed_scene(app: &mut App, cube_mesh: usize, plane_mesh: usize) {
 #[cfg(test)]
 mod tests {
     use super::{
-        distance_to_segment, project_world, ray_hits_box, selection_movement, step_camera,
-        CameraInput,
+        distance_to_segment, project_world, ray_hits_box, ring_basis, selection_movement, srgb4,
+        step_camera, wrap_angle, CameraInput,
     };
     use rengine::prelude::{Camera3D, Quat, Transform3D, Vec3};
 
@@ -1812,6 +2016,36 @@ mod tests {
             egui::pos2(10.0, 0.0),
         );
         assert!((distance - 5.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn angle_wraps_across_the_full_turn() {
+        let pi = std::f32::consts::PI;
+        assert!((wrap_angle(1.5 * pi) + 0.5 * pi).abs() < 1e-5);
+        assert!((wrap_angle(-1.5 * pi) - 0.5 * pi).abs() < 1e-5);
+        assert!((wrap_angle(0.25) - 0.25).abs() < 1e-6);
+    }
+
+    #[test]
+    fn ring_basis_spans_the_axis_plane() {
+        for axis in [Vec3::new(1.0, 0.0, 0.0), Vec3::UP, Vec3::new(0.0, 0.0, 1.0)] {
+            let (u, v) = ring_basis(axis);
+            assert!((u.length() - 1.0).abs() < 1e-5);
+            assert!((v.length() - 1.0).abs() < 1e-5);
+            assert!(u.dot(axis).abs() < 1e-5);
+            assert!(v.dot(axis).abs() < 1e-5);
+            assert!(u.dot(v).abs() < 1e-5);
+        }
+    }
+
+    #[test]
+    fn srgb_conversion_matches_the_transfer_function() {
+        let white = srgb4([255, 255, 255], 1.0);
+        assert!((white[0] - 1.0).abs() < 1e-5);
+        let black = srgb4([0, 0, 0], 1.0);
+        assert!(black[0].abs() < 1e-6);
+        // 128/255 in sRGB decodes to ~0.2158 linear.
+        assert!((srgb4([128, 128, 128], 1.0)[0] - 0.2158).abs() < 1e-3);
     }
 
     #[test]

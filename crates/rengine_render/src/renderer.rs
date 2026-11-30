@@ -134,6 +134,20 @@ fn vs(@location(0) position: vec3<f32>) -> @builtin(position) vec4<f32> {
 "#;
 
 #[derive(Clone, Copy, Debug)]
+pub struct GizmoDraw {
+    /// Index into the renderer's private gizmo mesh list.
+    pub mesh: usize,
+    pub model: Mat4,
+    pub color: [f32; 4],
+}
+
+impl GizmoDraw {
+    pub fn new(mesh: usize, model: Mat4, color: [f32; 4]) -> Self {
+        Self { mesh, model, color }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
 pub struct Draw {
     pub mesh: usize,
     pub model: Mat4,
@@ -301,9 +315,10 @@ pub struct Renderer {
     shadow_pipeline: wgpu::RenderPipeline,
     gizmo_pipeline: wgpu::RenderPipeline,
     gizmo_model_buffer: wgpu::Buffer,
+    camera_view_proj: Mat4,
     gizmo_bind_group: wgpu::BindGroup,
     meshes: Vec<GpuMesh>,
-    gizmo_meshes: Vec<usize>,
+    gizmo_meshes: Vec<GpuMesh>,
     textures: Vec<GpuTexture>,
 }
 
@@ -741,7 +756,7 @@ impl Renderer {
                 compilation_options: Default::default(),
                 targets: &[Some(wgpu::ColorTargetState {
                     format,
-                    blend: Some(wgpu::BlendState::REPLACE),
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
             }),
@@ -783,24 +798,33 @@ impl Renderer {
             shadow_pipeline,
             gizmo_pipeline,
             gizmo_model_buffer,
+            camera_view_proj: Mat4::IDENTITY,
             gizmo_bind_group,
             meshes: Vec::new(),
             gizmo_meshes: Vec::new(),
             textures: Vec::new(),
         };
         renderer.register_white_texture();
+        // Gizmo meshes live in their own handle space: scene handles must never
+        // shift when the editor grows new gizmo geometry.
         for axis in 0..3 {
-            let handle = renderer.upload_mesh(&gizmo::arrow(axis));
-            renderer.gizmo_meshes.push(handle);
+            let mesh = renderer.build_gpu_mesh(&gizmo::move_arrow(axis));
+            renderer.gizmo_meshes.push(mesh);
         }
         for axis in 0..3 {
-            let handle = renderer.upload_mesh(&gizmo::ring(axis));
-            renderer.gizmo_meshes.push(handle);
+            let mesh = renderer.build_gpu_mesh(&gizmo::move_plane(axis));
+            renderer.gizmo_meshes.push(mesh);
         }
         for axis in 0..3 {
-            let handle = renderer.upload_mesh(&gizmo::scale_handle(axis));
-            renderer.gizmo_meshes.push(handle);
+            let mesh = renderer.build_gpu_mesh(&gizmo::ring(axis));
+            renderer.gizmo_meshes.push(mesh);
         }
+        for axis in 0..3 {
+            let mesh = renderer.build_gpu_mesh(&gizmo::scale_handle(axis));
+            renderer.gizmo_meshes.push(mesh);
+        }
+        let mesh = renderer.build_gpu_mesh(&gizmo::center_cube());
+        renderer.gizmo_meshes.push(mesh);
         Ok(renderer)
     }
 
@@ -891,28 +915,39 @@ impl Renderer {
     pub fn mesh_half_extents(&self, mesh: usize) -> Option<[f32; 3]> {
         self.meshes.get(mesh).map(|m| m.half_extents)
     }
-    pub fn gizmo_arrow(&self, axis: usize) -> usize {
-        self.gizmo_meshes[axis]
+    /// Gizmo handles are indices into a private mesh list; they are never
+    /// valid scene mesh handles and vice versa.
+    pub fn gizmo_move_arrow(&self, axis: usize) -> usize {
+        axis
+    }
+    pub fn gizmo_move_plane(&self, axis: usize) -> usize {
+        3 + axis
     }
     pub fn gizmo_ring(&self, axis: usize) -> usize {
-        self.gizmo_meshes[3 + axis]
+        6 + axis
     }
     pub fn gizmo_scale_handle(&self, axis: usize) -> usize {
-        self.gizmo_meshes[6 + axis]
+        9 + axis
+    }
+    pub fn gizmo_center(&self) -> usize {
+        12
     }
 
     /// Draw editor gizmo geometry on top of the scene (depth-tested but always
     /// drawn over the object it belongs to).
-    pub fn draw_gizmo<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, draws: &[Draw]) {
+    pub fn draw_gizmo<'a>(&'a self, pass: &mut wgpu::RenderPass<'a>, draws: &[GizmoDraw]) {
         pass.set_pipeline(&self.gizmo_pipeline);
         for (index, draw) in draws.iter().take(MAX_DRAWS).enumerate() {
-            let Some(mesh) = self.meshes.get(draw.mesh) else {
+            let Some(mesh) = self.gizmo_meshes.get(draw.mesh) else {
                 continue;
             };
+            // The gizmo shader is unlit and camera-agnostic, so the full
+            // model-view-projection is baked here.
+            let mvp = self.camera_view_proj * draw.model;
             self.queue.write_buffer(
                 &self.gizmo_model_buffer,
                 index as u64 * MODEL_STRIDE,
-                &model_bytes(draw.model, draw.color, false),
+                &model_bytes(mvp, draw.color, false),
             );
             pass.set_vertex_buffer(0, mesh.vertex_buffer.slice(..));
             pass.set_index_buffer(mesh.index_buffer.slice(..), wgpu::IndexFormat::Uint32);
@@ -923,6 +958,10 @@ impl Renderer {
             );
             pass.draw_indexed(0..mesh.index_count, 0, 0..1);
         }
+    }
+
+    pub fn mesh_count(&self) -> usize {
+        self.meshes.len()
     }
 
     pub fn mesh_name(&self, mesh: usize) -> Option<&str> {
@@ -945,6 +984,7 @@ impl Renderer {
     }
 
     pub fn set_camera(&mut self, camera: CameraUniform) {
+        self.camera_view_proj = camera.view_proj;
         let light_matrix = light_matrix(&camera);
         self.queue
             .write_buffer(&self.camera_buffer, 0, &camera_bytes(camera, light_matrix));
@@ -956,6 +996,13 @@ impl Renderer {
     }
 
     pub fn upload_mesh(&mut self, mesh: &Mesh) -> usize {
+        let handle = self.meshes.len();
+        let gpu = self.build_gpu_mesh(mesh);
+        self.meshes.push(gpu);
+        handle
+    }
+
+    fn build_gpu_mesh(&self, mesh: &Mesh) -> GpuMesh {
         let mut vertex_data = Vec::with_capacity(mesh.vertices.len() * 32);
         for vertex in &mesh.vertices {
             for value in vertex.position {
@@ -984,15 +1031,13 @@ impl Renderer {
         });
         self.queue.write_buffer(&index_buffer, 0, &index_data);
 
-        let handle = self.meshes.len();
-        self.meshes.push(GpuMesh {
+        GpuMesh {
             vertex_buffer,
             index_buffer,
             index_count: mesh.indices.len() as u32,
             half_extents: GpuMesh::half_extents(&mesh.vertices),
             name: mesh.name.clone(),
-        });
-        handle
+        }
     }
 
     /// Upload an RGBA8 image as a texture and return its handle.

@@ -15,7 +15,7 @@ pub mod prelude {
     pub use rengine_core::{Entity, Mat4, Quat, Time, Vec3};
     pub use rengine_ecs::{Component, World};
     #[cfg(feature = "render")]
-    pub use rengine_render::{CameraUniform, Draw, Frame, Mesh, Renderer};
+    pub use rengine_render::{CameraUniform, Draw, Frame, GizmoDraw, Mesh, Renderer};
     #[cfg(feature = "scene")]
     pub use rengine_scene::{
         collect_frame, demo_scene, load_scene, save_scene, Camera3D, Light3D, MeshRenderer, Name,

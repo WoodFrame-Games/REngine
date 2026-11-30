@@ -5,4 +5,4 @@ mod mesh;
 mod renderer;
 
 pub use mesh::{gizmo, GpuMesh, Mesh, Vertex};
-pub use renderer::{CameraUniform, Draw, Frame, Renderer, MAX_DRAWS, SHADOW_SIZE};
+pub use renderer::{CameraUniform, Draw, Frame, GizmoDraw, Renderer, MAX_DRAWS, SHADOW_SIZE};

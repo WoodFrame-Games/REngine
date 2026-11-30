@@ -200,14 +200,17 @@ pub mod gizmo {
         w: Vec3,
         from: f32,
         radius: f32,
+        length: f32,
         segments: u32,
     ) {
-        let tip = w * (from + 0.22);
+        let tip = w * (from + length);
         for i in 0..segments {
             let a = i as f32 / segments as f32 * std::f32::consts::TAU;
             let b = (i + 1) as f32 / segments as f32 * std::f32::consts::TAU;
             let ring = |angle: f32| w * from + (u * angle.cos() + v * angle.sin()) * radius;
             push_triangle(vertices, indices, ring(a), ring(b), tip);
+            // Base cap, so the cone reads as a solid body from any angle.
+            push_triangle(vertices, indices, ring(b), ring(a), w * from);
         }
     }
 
@@ -241,23 +244,51 @@ pub mod gizmo {
         }
     }
 
-    pub fn arrow(axis: usize) -> Mesh {
+    /// Unity Move tool: thin shaft ending in a short cone, plus a flat square
+    /// handle in the plane spanned by the two remaining axes.
+    pub fn move_arrow(axis: usize) -> Mesh {
         let (u, v, w) = basis(axis);
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
-        cylinder(&mut vertices, &mut indices, u, v, w, 0.0, 0.78, 0.025, 10);
-        cone(&mut vertices, &mut indices, u, v, w, 0.78, 0.075, 12);
-        Mesh::new(vertices, indices, format!("gizmo_arrow_{axis}"))
+        cylinder(&mut vertices, &mut indices, u, v, w, 0.00, 0.80, 0.0075, 8);
+        cone(&mut vertices, &mut indices, u, v, w, 0.80, 0.052, 0.20, 18);
+        Mesh::new(vertices, indices, format!("gizmo_move_{axis}"))
     }
 
+    /// Unity Move tool plane handle: square between the two axes orthogonal to
+    /// `axis`, from 0.30 to 0.62 of the gizmo radius.
+    pub fn move_plane(axis: usize) -> Mesh {
+        let (u, v, w) = basis(axis);
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let (inner, outer) = (0.32, 0.62);
+        let corners = [
+            u * inner + v * inner,
+            u * outer + v * inner,
+            u * outer + v * outer,
+            u * inner + v * outer,
+        ];
+        let base = vertices.len() as u32;
+        for corner in corners {
+            vertices.push(Vertex::new(
+                [corner.x, corner.y, corner.z],
+                [w.x, w.y, w.z],
+                [0.0, 0.0],
+            ));
+        }
+        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
+        Mesh::new(vertices, indices, format!("gizmo_plane_{axis}"))
+    }
+
+    /// Unity Rotate tool: full ring on the plane orthogonal to `axis`.
     pub fn ring(axis: usize) -> Mesh {
         let (u, v, w) = basis(axis);
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
-        let major = 32u32;
-        let minor = 8u32;
-        let radius = 0.75;
-        let tube = 0.018;
+        let major = 64u32;
+        let minor = 6u32;
+        let radius = 1.0;
+        let tube = 0.011;
         for i in 0..major {
             let theta = i as f32 / major as f32 * std::f32::consts::TAU;
             let next = (i + 1) as f32 / major as f32 * std::f32::consts::TAU;
@@ -287,13 +318,22 @@ pub mod gizmo {
         Mesh::new(vertices, indices, format!("gizmo_ring_{axis}"))
     }
 
+    /// Unity Scale tool: thin shaft ending in a small cube.
     pub fn scale_handle(axis: usize) -> Mesh {
         let (u, v, w) = basis(axis);
         let mut vertices = Vec::new();
         let mut indices = Vec::new();
-        cylinder(&mut vertices, &mut indices, u, v, w, 0.0, 0.85, 0.02, 8);
-        cube(&mut vertices, &mut indices, w * 0.92, 0.13);
+        cylinder(&mut vertices, &mut indices, u, v, w, 0.0, 0.86, 0.0075, 8);
+        cube(&mut vertices, &mut indices, w * 0.90, 0.09);
         Mesh::new(vertices, indices, format!("gizmo_scale_{axis}"))
+    }
+
+    /// Center handle shared by the Move and Scale tools.
+    pub fn center_cube() -> Mesh {
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        cube(&mut vertices, &mut indices, Vec3::new(0.0, 0.0, 0.0), 0.07);
+        Mesh::new(vertices, indices, "gizmo_center".to_string())
     }
 }
 
